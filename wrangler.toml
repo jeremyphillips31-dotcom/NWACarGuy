@@ -1,0 +1,6 @@
+name = "nwa-inventory-importer"
+main = "src/index.js"
+compatibility_date = "2026-06-13"
+
+[triggers]
+crons = ["15 */6 * * *"]

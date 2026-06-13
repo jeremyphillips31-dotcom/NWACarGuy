@@ -1,0 +1,8 @@
+{
+  "name": "nwa-inventory-importer-worker",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": { "dev": "wrangler dev --test-scheduled", "deploy": "wrangler deploy" },
+  "dependencies": { "@supabase/supabase-js": "latest" },
+  "devDependencies": { "wrangler": "latest" }
+}
