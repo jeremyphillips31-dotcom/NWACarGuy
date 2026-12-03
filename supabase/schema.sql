@@ -14,6 +14,7 @@ create table if not exists public.vehicles (
   drivetrain text,
   transmission text,
   body_style text,
+  store text,
   image_url text,
   source_url text,
   active boolean default true,

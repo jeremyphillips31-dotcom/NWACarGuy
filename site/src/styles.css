@@ -13,7 +13,8 @@ h1 { font-size: clamp(38px, 7vw, 72px); line-height: .95; max-width: 850px; marg
 .button { display: inline-flex; align-items: center; justify-content: center; border-radius: 999px; padding: 13px 18px; background: #2563eb; color: white; text-decoration: none; font-weight: 800; border: 0; }
 .button.secondary { background: #e8eefc; color: #12336f; }
 .button.small { padding: 10px 13px; font-size: 14px; }
-.filters { margin: -32px 0 22px; display: grid; grid-template-columns: 2fr 1fr 1fr 1fr; gap: 12px; background: white; border-radius: 20px; padding: 16px; box-shadow: 0 18px 45px rgba(15,23,42,.13); }
+.filters { margin: -32px 0 22px; display: grid; grid-template-columns: 2fr 1fr 1fr 1fr 1fr; gap: 12px; background: white; border-radius: 20px; padding: 16px; box-shadow: 0 18px 45px rgba(15,23,42,.13); }
+.store { color: #667085; font-weight: 600; margin: 2px 0; }
 input, select { width: 100%; border: 1px solid #d0d5dd; border-radius: 12px; padding: 13px 12px; font: inherit; background: white; }
 .count { margin: 20px 0; font-weight: 700; }
 .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
