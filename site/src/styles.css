@@ -26,4 +26,14 @@ input, select { width: 100%; border: 1px solid #d0d5dd; border-radius: 12px; pad
 .guarantee { border-left: 4px solid #2563eb; padding-left: 10px; font-weight: 700; }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
 .footer { color: #667085; padding: 34px 0; font-size: 14px; }
+.nav-links { display: flex; gap: 18px; }
+.trade { margin-top: 48px; background: white; border-radius: 22px; padding: 28px; box-shadow: 0 8px 30px rgba(15,23,42,.08); }
+.trade h2 { margin: 0 0 8px; font-size: 30px; }
+.trade-sub { max-width: 640px; color: #475467; }
+.trade-form { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; margin-top: 18px; }
+.trade-form .consent { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.trade-form .consent input { width: auto; }
+.trade-form button { justify-self: start; }
+.trade-msg { grid-column: 1 / -1; margin: 0; font-weight: 600; }
+@media (max-width: 850px) { .trade-form { grid-template-columns: 1fr; } }
 @media (max-width: 850px) { .filters, .grid { grid-template-columns: 1fr; } .hero-inner { padding-top: 34px; } }

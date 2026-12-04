@@ -3,9 +3,11 @@
 // Runs on a cron (see wrangler.toml, every 6 hours) and can also be triggered
 // manually:  POST /import  with header  x-import-secret: <IMPORT_SECRET>
 // Fallback:  POST /push    with header  x-import-secret: <IMPORT_SECRET>
-//            and a JSON array of vehicle objects in the schema's shape —
-//            used when the dealer sites block server-side fetching and the
-//            data has to be collected through a real browser instead.
+//            and a JSON array of vehicle objects in the LIVE Supabase
+//            vehicles shape (stock_number, is_active, photo_url,
+//            vehicle_url, store, ...) — used when the dealer sites block
+//            server-side fetching and the data has to be collected
+//            through a real browser instead.
 //
 // Sources (Dealer.com sites, server-rendered SRP pages, 24 vehicles/page):
 //   - springdale-ford.com new+used  -> shared feed: Springdale Ford,
@@ -40,7 +42,7 @@ const STORES = {
 };
 
 function storeFor(vehicle, feed) {
-  const slug = (vehicle.source_url || '').toLowerCase();
+  const slug = (vehicle.vehicle_url || '').toLowerCase();
   if (feed === 'farmington' || slug.includes('farmington')) return STORES.farmington;
   if (slug.includes('springdale')) return STORES.springdale;
   if (feed === 'cdjr') return STORES.fayettevilleCdjr;
@@ -97,14 +99,20 @@ function parseCards(html, source) {
 
     vehicles.push({
       vin,
-      stock: stockMatch ? stockMatch[1] : null,
+      stock_number: stockMatch ? stockMatch[1] : null,
       condition: source.condition,
+      // Live `source` column convention is 'new'/'used' (same as condition),
+      // NOT a store name — the store goes in the `store` column below.
+      source: source.condition,
       year, make, model, trim,
+      title: [year, make, model, trim].filter(Boolean).join(' ') || null,
       price: priceMatches.length ? priceMatches[priceMatches.length - 1] : null,
       mileage: source.condition === 'used' && milesMatch ? Number(milesMatch[1].replace(/,/g, '')) : (source.condition === 'new' ? 0 : null),
-      image_url: imgMatch ? imgMatch[1].replace(/thumb_/g, '') : null,
-      source_url: `https://${source.site}${marks[i].url}`,
-      active: true
+      // Full-size lead photo: strip the `thumb_` prefix Dealer.com puts on
+      // thumbnails so the site hotlinks the full-resolution image.
+      photo_url: imgMatch ? imgMatch[1].replace(/thumb_/g, '') : null,
+      vehicle_url: `https://${source.site}${marks[i].url}`,
+      is_active: true
     });
   }
   for (const v of vehicles) v.store = storeFor(v, source.feed);
@@ -148,7 +156,7 @@ async function supabaseUpsert(env, vehicles) {
 
 async function deactivateStale(env, seenVins) {
   // Anything still active but not seen in this run is gone (sold/removed).
-  const res = await fetch(`${env.SUPABASE_URL}/rest/v1/vehicles?select=vin&active=eq.true&limit=5000`, {
+  const res = await fetch(`${env.SUPABASE_URL}/rest/v1/vehicles?select=vin&is_active=eq.true&limit=5000`, {
     headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` }
   });
   if (!res.ok) throw new Error(`Supabase read failed ${res.status}`);
@@ -163,7 +171,7 @@ async function deactivateStale(env, seenVins) {
         Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
         'Content-Type': 'application/json'
       },
-      body: JSON.stringify({ active: false })
+      body: JSON.stringify({ is_active: false })
     });
     if (!patch.ok) throw new Error(`Supabase deactivate failed ${patch.status}`);
   }
@@ -206,7 +214,7 @@ export default {
       if (!authorized(request, env)) return new Response('unauthorized', { status: 401 });
       const vehicles = await request.json();
       if (!Array.isArray(vehicles) || !vehicles.length) return new Response('expected a non-empty JSON array', { status: 400 });
-      await supabaseUpsert(env, vehicles.map(v => ({ active: true, ...v })));
+      await supabaseUpsert(env, vehicles.map(v => ({ is_active: true, ...v, store: v.store || storeFor(v) })));
       return Response.json({ pushed: vehicles.length });
     }
     return new Response('not found', { status: 404 });
