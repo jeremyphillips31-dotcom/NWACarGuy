@@ -66,6 +66,46 @@ function text(html) {
   return html.replace(/<[^>]*>/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
 }
 
+// Dealer.com JSON-LD carries raw HTML entities in some names
+// (e.g. trim "Lariat&reg;"). Decode at ingest so stored data is clean.
+const NAMED_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', reg: '®', trade: '™', copy: '©', deg: '°', mdash: '—', ndash: '–', hellip: '…' };
+function decodeEntities(s) {
+  return String(s ?? '').replace(/&(#x?[0-9a-fA-F]+|[a-zA-Z][a-zA-Z0-9]*);/g, (m, body) => {
+    if (body[0] === '#') {
+      const code = (body[1] === 'x' || body[1] === 'X') ? parseInt(body.slice(2), 16) : parseInt(body.slice(1), 10);
+      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : m;
+    }
+    const named = NAMED_ENTITIES[body.toLowerCase()];
+    return named !== undefined ? named : m;
+  });
+}
+
+// Dealer.com computes offers.price as base price − savings + dealer
+// packages + Service & Handling fee. For units the dealer has not priced
+// (base shows as "Please Call"), the JSON-LD still emits a number: just
+// the add-on residue — $379/$1,000/$1,500 on new units, $129 (Ford) /
+// $250 (CDJR) on used. There is no real selling price anywhere else in
+// the feed for those units, so treat plainly impossible prices as
+// missing (null) and let the site render "Call or text for price".
+function sanePrice(price, condition) {
+  if (price == null || !(Number(price) > 0)) return null;
+  const p = Number(price);
+  if (condition === 'new' && p < 5000) return null;
+  if (condition === 'used' && p < 500) return null;
+  return p;
+}
+
+// Applied to every row right before upsert, so both the SRP parser and
+// the /push fallback path store clean names and sane prices.
+function cleanVehicle(v) {
+  const out = { ...v };
+  for (const f of ['make', 'model', 'trim', 'title']) {
+    if (typeof out[f] === 'string') out[f] = decodeEntities(out[f]);
+  }
+  out.price = sanePrice(out.price, (out.condition || '').toLowerCase());
+  return out;
+}
+
 function parseCards(html, source) {
   // Primary strategy (calibrated 2026-12-03): Dealer.com SRPs embed a
   // schema.org CollectionPage JSON-LD block with one Product/Car entry
@@ -88,12 +128,12 @@ function parseCards(html, source) {
       const condRaw = String(it.itemCondition || '');
       const condition = condRaw.includes('Used') ? 'used' : (condRaw.includes('New') ? 'new' : source.condition);
       const year = it.vehicleModelDate ? Number(it.vehicleModelDate) : null;
-      const make = (it.brand && it.brand.name) || null;
-      const model = it.model || null;
+      const make = it.brand && it.brand.name ? decodeEntities(it.brand.name) : null;
+      const model = it.model ? decodeEntities(it.model) : null;
       // Trim: whatever the name has left after "<New|Used> <year> <make> <model>".
       let trim = null;
       if (it.name && year && make && model) {
-        let rest = it.name.replace(/^(New|Used|Certified( Pre-Owned)?)\s+/i, '');
+        let rest = decodeEntities(it.name).replace(/^(New|Used|Certified( Pre-Owned)?)\s+/i, '');
         rest = rest.replace(new RegExp('^' + year + '\\s+'), '');
         rest = rest.replace(new RegExp('^' + make.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s+', 'i'), '');
         rest = rest.replace(new RegExp('^' + model.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*', 'i'), '');
@@ -111,7 +151,7 @@ function parseCards(html, source) {
         source: condition,
         year, make, model, trim,
         title: [year, make, model, trim].filter(Boolean).join(' ') || null,
-        price: price && price > 0 ? price : null,
+        price: sanePrice(price, condition),
         mileage: condition === 'new' ? (miles != null ? miles : 0) : miles,
         photo_url: it.image ? String(it.image).replace(/thumb_/g, '') : null,
         vehicle_url: it.url || null,
@@ -158,7 +198,7 @@ async function fetchSource(source) {
 async function supabaseUpsert(env, vehicles) {
   const url = `${(env.SUPABASE_URL || '').trim()}/rest/v1/vehicles?on_conflict=vin`;
   for (let i = 0; i < vehicles.length; i += 100) {
-    const batch = vehicles.slice(i, i + 100).map(v => ({ ...v, updated_at: new Date().toISOString() }));
+    const batch = vehicles.slice(i, i + 100).map(v => ({ ...cleanVehicle(v), updated_at: new Date().toISOString() }));
     const res = await fetch(url, {
       method: 'POST',
       headers: {

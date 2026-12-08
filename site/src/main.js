@@ -32,6 +32,33 @@ function money(value) {
   return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(value);
 }
 
+// The dealer feed stores some names with raw HTML entities in them
+// (e.g. trim "Lariat&reg;"). Decode before rendering so cards show
+// "Lariat®" instead of the literal entity text.
+const NAMED_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', reg: '®', trade: '™', copy: '©', deg: '°', mdash: '—', ndash: '–', hellip: '…' };
+function decodeEntities(s) {
+  return String(s ?? '').replace(/&(#x?[0-9a-fA-F]+|[a-zA-Z][a-zA-Z0-9]*);/g, (m, body) => {
+    if (body[0] === '#') {
+      const code = (body[1] === 'x' || body[1] === 'X') ? parseInt(body.slice(2), 16) : parseInt(body.slice(1), 10);
+      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : m;
+    }
+    const named = NAMED_ENTITIES[body.toLowerCase()];
+    return named !== undefined ? named : m;
+  });
+}
+
+// Dealer.com's feed emits a residue "price" for units the dealer has not
+// priced ("Please Call" in their system): just the dealer add-on lines
+// (packages + Service & Handling fee) with no vehicle price in it —
+// $379/$1,000/$1,500 on new units, $129/$250 on used. Never display a
+// plainly wrong number; treat those as price-missing.
+function priceLabel(v) {
+  const p = Number(v.price || 0);
+  const cond = (v.condition || '').toLowerCase();
+  if (p > 0 && ((cond === 'new' && p < 5000) || (cond === 'used' && p < 500))) return 'Call or text for price';
+  return money(v.price);
+}
+
 function milesFmt(value) {
   if (!value && value !== 0) return '';
   return `${Number(value).toLocaleString()} miles`;
@@ -224,7 +251,7 @@ function cardNoun(v) {
 }
 
 function vehicleCardHTML(v) {
-  const title = `${v.year || ''} ${v.make || ''} ${v.model || ''} ${v.trim || ''}`.trim();
+  const title = decodeEntities(`${v.year || ''} ${v.make || ''} ${v.model || ''} ${v.trim || ''}`.trim());
   const metaBits = [
     (v.condition || '').toUpperCase(),
     v.mileage ? milesFmt(v.mileage) : '',
@@ -238,7 +265,7 @@ function vehicleCardHTML(v) {
       <div class="body">
         <h3>${esc(title)}</h3>
         <div class="meta">${metaBits}</div>
-        <div class="price">${money(v.price)}</div>
+        <div class="price">${priceLabel(v)}</div>
         <p class="guarantee">${guarantee(v)}</p>
         <a class="text-btn" href="${smsHref}?body=${smsBody}">Text Jeremy about this ${cardNoun(v)}</a>
         ${v.vehicle_url ? `<a class="details-link" target="_blank" rel="noopener" href="${esc(v.vehicle_url)}">See full details</a>` : ''}
@@ -311,7 +338,7 @@ function applyFilters() {
   const query = q.trim().toLowerCase();
   inv.bucketList = inv.vehicles.filter(v => bucketOf(v) === inv.bucket);
   inv.filtered = inv.bucketList.filter(v => {
-    const text = `${v.year || ''} ${v.make || ''} ${v.model || ''} ${v.trim || ''} ${v.stock_number || ''}`.toLowerCase();
+    const text = decodeEntities(`${v.year || ''} ${v.make || ''} ${v.model || ''} ${v.trim || ''} ${v.stock_number || ''}`).toLowerCase();
     const priceOk = !maxPrice || (Number(v.price || 0) > 0 && Number(v.price) <= Number(maxPrice));
     const bodyOk = body === 'all' || bodyStyle(v) === body;
     const storeOk = store === 'all' || (v.store || '') === store;
