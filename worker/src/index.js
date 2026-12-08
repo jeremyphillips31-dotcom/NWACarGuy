@@ -238,33 +238,69 @@ async function postVehicleBatch(env, batch) {
   if (!res.ok) throw new Error(`Supabase upsert failed ${res.status}: ${await res.text()}`);
 }
 
+function upsertErrorText(e) {
+  return String(e && e.message || e).slice(0, 200);
+}
+
+// Isolation for a batch that fails as a whole: split it in half and
+// retry each half, recursing down to single rows. One bad row in a
+// 100-row chunk is isolated in ~15 subrequests — the previous
+// row-by-row fallback burned one subrequest per row, blew through
+// the free-plan ceiling of 50 subrequests per Worker invocation, and
+// left most of the chunk unattempted (its rows came back rejected
+// with the limit error instead of their real error). Halves that
+// succeed whole are done; only genuinely unwritable single rows land
+// in failed, carrying their own error.
+async function upsertIsolating(env, batch) {
+  try {
+    await postVehicleBatch(env, batch);
+    return { pushed: batch.length, failed: [] };
+  } catch (err) {
+    if (batch.length === 1) {
+      return { pushed: 0, failed: [{ vin: batch[0].vin || null, error: upsertErrorText(err) }] };
+    }
+    const mid = Math.ceil(batch.length / 2);
+    const left = await upsertIsolating(env, batch.slice(0, mid));
+    const right = await upsertIsolating(env, batch.slice(mid));
+    return { pushed: left.pushed + right.pushed, failed: left.failed.concat(right.failed) };
+  }
+}
+
 async function supabaseUpsert(env, vehicles) {
   let pushed = 0;
   const failed = [];
+  const notes = [];
   for (let i = 0; i < vehicles.length; i += 100) {
     const batch = vehicles.slice(i, i + 100).map(v => ({ ...cleanVehicle(v), updated_at: new Date().toISOString() }));
+    // PostgREST bulk upserts reject the whole request unless every
+    // object in the array carries the IDENTICAL key set ("All object
+    // keys must match"). Collector rows are sparse by design —
+    // enrichment fields are emitted only when non-empty — so used
+    // batches arrived heterogeneous and every chunk was rejected,
+    // which is what actually burned the subrequest budget in the
+    // fallback. Normalize each chunk: union of keys across its rows,
+    // any missing key filled with null on every row.
+    const keyUnion = new Set();
+    for (const row of batch) for (const k of Object.keys(row)) keyUnion.add(k);
+    for (const row of batch) for (const k of keyUnion) if (!(k in row)) row[k] = null;
     try {
       await postVehicleBatch(env, batch);
       pushed += batch.length;
     } catch (chunkError) {
+      // A malformed row can make PostgREST reject the entire chunk.
+      // Record WHY the chunk failed before isolating — that original
+      // error is the diagnostic; without it the fallback flies blind.
+      notes.push(`chunk failed (${batch.length} rows): ${upsertErrorText(chunkError)}`);
       if (batch.length === 1) {
-        failed.push({ vin: batch[0].vin || null, error: String(chunkError && chunkError.message || chunkError).slice(0, 200) });
+        failed.push({ vin: batch[0].vin || null, error: upsertErrorText(chunkError) });
         continue;
       }
-      // A malformed row can make PostgREST reject the entire chunk.
-      // Isolate it so its batch-mates still land, and report the VINs
-      // that could not be written.
-      for (const row of batch) {
-        try {
-          await postVehicleBatch(env, [row]);
-          pushed += 1;
-        } catch (rowError) {
-          failed.push({ vin: row.vin || null, error: String(rowError && rowError.message || rowError).slice(0, 200) });
-        }
-      }
+      const res = await upsertIsolating(env, batch);
+      pushed += res.pushed;
+      failed.push(...res.failed);
     }
   }
-  return { pushed, failed };
+  return { pushed, failed, notes };
 }
 
 /* ------------------------------------------------------------ enrichment
