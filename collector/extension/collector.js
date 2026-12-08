@@ -2,15 +2,21 @@
    NWA Car Guy — browser inventory collector
    =====================================================================
    Runs INSIDE a real Chrome browser on the Lewis Automotive dealer
-   sites, where it can read the inventory data embedded in the pages
-   (the schema.org JSON-LD block on every search-results page). The
-   dealer sites block server-side fetching, so the collection happens
-   here, in the page, and the finished vehicle rows are pushed to the
-   nwacarguy.com importer:
+   sites. The dealer sites block server-side fetching, so the
+   collection happens here, in the page, and the finished vehicle
+   rows are pushed to the nwacarguy.com importer:
 
        POST https://nwa-inventory-importer.jeremyphillips31.workers.dev/push
 
-   The parsing/mapping logic below is a faithful port of parseCards /
+   v2 (2026-12-07): the preferred collection mode asks the site's
+   own inventory data service (the Dealer.com "ws-inv-data" API —
+   the June 2026 approach, ported from the recovered springdalefordai
+   Worker and verified live from a real browser) instead of parsing
+   page HTML. The v1 SRP JSON-LD parser below remains as the
+   automatic fallback for any source whose data-service call fails,
+   and the run summary says which mode each source used.
+
+   The SRP parsing/mapping logic is a faithful port of parseCards /
    storeFor in repo/worker/src/index.js — same fields, same store
    attribution, same price sanity rules. If the worker's parser ever
    changes, change this one to match.
@@ -76,11 +82,29 @@
     fayettevilleCdjr: 'Lewis Chrysler Dodge Jeep Ram'
   };
 
-  var SELLER_STORES = {
+  /* Store attribution table — Dealer.com account fragment -> store
+     name. December's importer keyed it on the JSON-LD seller @id;
+     the DDC data service carries the same account IDs in each item's
+     accountId, so this one table serves both modes. Renamed
+     ACCOUNT_STORES in v2 (contents unchanged); SELLER_STORES stays
+     as an alias for the v1 code paths.
+
+       account / seller id      -> store                          (evidence)
+       springdalefordfd         -> Springdale Ford                (proven, Dec data)
+       lewisfordfd              -> Lewis Ford Fayetteville        (proven, Dec data)
+       lewischryslerdodgecllc   -> Lewis Chrysler Dodge Jeep Ram  (proven, Dec data)
+
+     DDC rows whose accountId misses this table fall back to
+     accountName patterns (PATTERNED — written from the store names,
+     not yet observed live; see storeFromAccountName), then to
+     storeFor(). Unknown account IDs/names are printed in the run
+     summary — a mapping miss must be visible, never silent. */
+  var ACCOUNT_STORES = {
     springdalefordfd: 'Springdale Ford',
     lewisfordfd: 'Lewis Ford Fayetteville',
     lewischryslerdodgecllc: 'Lewis Chrysler Dodge Jeep Ram'
   };
+  var SELLER_STORES = ACCOUNT_STORES;
 
   function storeFor(vehicle, feed) {
     if (vehicle.seller_id && SELLER_STORES[vehicle.seller_id]) return SELLER_STORES[vehicle.seller_id];
@@ -190,6 +214,508 @@
     return { vehicles: vehicles, total: total };
   }
 
+  /* ==================================================================
+     v2 — Dealer.com inventory data service (DDC API) mode
+     ==================================================================
+     Ported from the June 2026 Worker (springdalefordai): instead of
+     parsing SRP HTML, ask the site's own inventory widget service —
+
+         POST https://<site>/api/widget/ws-inv-data/getInventoryAndFacets
+
+     — the same request the site's own inventory pages make. It only
+     answers from inside a real browser session (server-side fetches
+     are refused with the same Akamai 403), which is exactly where
+     this collector runs. Verified live from Jeremy's Chrome on
+     springdale-ford.com, 2026-12-07: HTTP 200, 24 vehicles,
+     pageInfo.totalCount 399, full VINs.
+
+     DDC mode is preferred. If a source's FIRST DDC request fails,
+     that source falls back to the v1 SRP parser (api.mode
+     'srp-fallback'); a failure mid-pagination keeps the rows already
+     collected and reports 'ddc-failed' — it does NOT fall back, so
+     nothing is ever collected twice.
+     ================================================================== */
+  var DDC_ENDPOINT_PATH = '/api/widget/ws-inv-data/getInventoryAndFacets';
+  var DDC_PAGE_SIZE = 24;
+  var DDC_MAX_PAGES = 80; // June's cap
+
+  /* --- June helper ports -------------------------------------------
+     ddcValue unwraps a DDC field that may be a scalar or an object
+     ({value|displayValue|label|href|src|url}). getDdcAttribute finds
+     a named entry across the item's attributes / trackingAttributes /
+     highlightedAttributes lists. toInt / firstInt / cleanText /
+     findNestedString / normalizeCondition are June's, unchanged in
+     behavior. */
+  function ddcValue(value) {
+    if (value == null) return '';
+    if (typeof value === 'string' || typeof value === 'number') return String(value);
+    if (typeof value === 'object') return String(value.value || value.displayValue || value.label || value.href || value.src || value.url || '');
+    return String(value);
+  }
+
+  function getDdcAttribute(item, name) {
+    var lists = [item.attributes, item.trackingAttributes, item.highlightedAttributes].filter(Array.isArray);
+    var target = String(name).toLowerCase();
+    for (var i = 0; i < lists.length; i++) {
+      var list = lists[i];
+      for (var j = 0; j < list.length; j++) {
+        var a = list[j];
+        if (a && String(a.name || a.label || '').toLowerCase() === target) {
+          return ddcValue(a.value ?? a.displayValue ?? a.labelValue ?? a.normalizedValue);
+        }
+      }
+    }
+    return null;
+  }
+
+  function toInt(value) {
+    if (value === null || value === undefined || value === '') return null;
+    if (typeof value === 'number' && Number.isFinite(value)) return Math.round(value);
+    var s = String(value).replace(/[^0-9.-]/g, '');
+    if (!s || s === '-' || s === '.') return null;
+    var n = Number(s);
+    return Number.isFinite(n) ? Math.round(n) : null;
+  }
+
+  function firstInt() {
+    for (var i = 0; i < arguments.length; i++) {
+      var n = toInt(ddcValue(arguments[i]));
+      if (n !== null && !Number.isNaN(n)) return n;
+    }
+    return null;
+  }
+
+  function cleanText(value) {
+    if (value === null || value === undefined) return null;
+    var s = String(value).replace(/\s+/g, ' ').trim();
+    return s || null;
+  }
+
+  function findNestedString(obj, predicate, depth, seen) {
+    depth = depth || 0;
+    seen = seen || new Set();
+    if (depth > 5 || obj == null) return null;
+    if (typeof obj === 'string') return predicate(obj) ? obj : null;
+    if (typeof obj !== 'object') return null;
+    if (seen.has(obj)) return null;
+    seen.add(obj);
+    var values = Array.isArray(obj) ? obj : Object.values(obj);
+    for (var i = 0; i < values.length; i++) {
+      var found = findNestedString(values[i], predicate, depth + 1, seen);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  // June's absoluteVehicleUrl, parameterized on the source's origin
+  // (June hardcoded springdale-ford.com).
+  function absoluteUrl(value, origin) {
+    var s = cleanText(value);
+    if (!s) return null;
+    try { return new URL(s, origin).toString(); } catch (e) { return s; }
+  }
+
+  function stripThumb(url) {
+    return url ? String(url).replace(/thumb_/g, '') : null;
+  }
+
+  function normalizeCondition(value) {
+    var s = String(value || '').toLowerCase();
+    if (s.includes('new')) return 'new';
+    if (s.includes('used') || s.includes('pre-owned') || s.includes('preowned')) return 'used';
+    return 'unknown';
+  }
+
+  function findDdcVehicleUrl(item, origin) {
+    var direct = ddcValue(item.link || item.url || item.vdpUrl || item.vehicleUrl || item.detailsUrl || item.inventoryUrl);
+    if (direct) return absoluteUrl(direct, origin);
+    var found = findNestedString(item, function (s) { return /\/(new|used)\/.+\.htm/i.test(s); });
+    return found ? absoluteUrl(found, origin) : null;
+  }
+
+  function findDdcPhotoUrl(item, origin) {
+    var direct = ddcValue(item.photoUrl || item.image || item.thumbnail || item.primary_image || item.primaryImage);
+    if (direct) return stripThumb(absoluteUrl(direct, origin));
+    var found = findNestedString(item, function (s) { return /\.(jpg|jpeg|png|webp)(\?|$)/i.test(s); });
+    return found ? stripThumb(absoluteUrl(found, origin)) : null;
+  }
+
+  /* Store fallback #2 for DDC rows: accountName patterns.
+     PATTERNED — written from the store names themselves, not yet
+     observed live (see the ACCOUNT_STORES comment for the evidence
+     table). Returns null when nothing matches. */
+  function storeFromAccountName(name) {
+    var n = String(name || '').toLowerCase();
+    if (!n) return null;
+    if (n.includes('springdale')) return STORES.springdale;
+    if (n.includes('lewis ford') && n.includes('fayetteville')) return STORES.fayettevilleFord;
+    if (/(chrysler|dodge|jeep|ram)/.test(n) && n.includes('fayetteville')) return STORES.fayettevilleCdjr;
+    if (n.includes('farmington')) return STORES.farmington;
+    return null;
+  }
+
+  function storeForDdc(row, source) {
+    if (row.account_id && ACCOUNT_STORES[row.account_id]) return ACCOUNT_STORES[row.account_id];
+    var byName = storeFromAccountName(row.account_name);
+    if (byName) return byName;
+    return storeFor(row, source.feed);
+  }
+
+  // Features from a DDC item's equipment / options lists. Entries may
+  // be plain strings or objects ({name|label|value} — unwrapped via
+  // ddcValue, with .name as a last resort). Deduped, capped at 100.
+  function ddcFeatures(item) {
+    var out = [];
+    var lists = [item.equipment, item.options];
+    for (var i = 0; i < lists.length; i++) {
+      var list = lists[i];
+      var entries = Array.isArray(list) ? list : (list != null ? [list] : []);
+      for (var j = 0; j < entries.length; j++) {
+        var e = entries[j];
+        var t = null;
+        if (typeof e === 'string') t = cleanText(decodeEntities(e));
+        else if (e && typeof e === 'object') {
+          t = cleanText(decodeEntities(ddcValue(e)));
+          if (!t && typeof e.name === 'string') t = cleanText(decodeEntities(e.name));
+        } else if (e != null) t = cleanText(decodeEntities(String(e)));
+        if (t && !out.includes(t)) out.push(t);
+        if (out.length >= 100) return out;
+      }
+    }
+    return out;
+  }
+
+  // Photo list from a DDC item's images / photos arrays (string or
+  // {url|src|href} entries), lead photo first, thumb_ stripped,
+  // deduped, capped at 40 (matching the worker's enrichment cap).
+  function ddcPhotos(item, photoUrl, origin) {
+    var out = [];
+    function add(u) {
+      var t = stripThumb(absoluteUrl(ddcValue(u), origin));
+      if (t && !out.includes(t)) out.push(t);
+    }
+    add(photoUrl); // lead photo first, always
+    var lists = [item.images, item.photos];
+    for (var i = 0; i < lists.length; i++) {
+      if (!Array.isArray(lists[i])) continue;
+      for (var j = 0; j < lists[i].length; j++) add(lists[i][j]);
+    }
+    return out.slice(0, 40);
+  }
+
+  /* ------------------------------------------------------------------
+     normalizeDdcItem — June's normalizeDdcVehicle, re-aimed at the
+     current /push row shape with the v1 rules layered on:
+       - make/model/trim/title pass through decodeEntities;
+       - price walks June's candidate chain, but EACH candidate must
+         pass sanePrice on its own — a "Please Call" residue figure
+         ($129/$250) in internetPrice must not shadow a real
+         askingPrice further down the chain; no surviving candidate
+         means price: null;
+       - enrichment fields ride along (see below);
+       - June's msrp and rawDdcId are NEVER emitted — /push upserts
+         rows verbatim and PostgREST rejects unknown columns.
+     Returns null when the item has no VIN (the database keys on VIN).
+     The row carries internal account_id / account_name fields for
+     store attribution; toPushRow strips them before sending, exactly
+     like v1's seller_id.
+     ------------------------------------------------------------------ */
+  function normalizeDdcItem(item, source) {
+    if (!item || typeof item !== 'object') return null;
+    var origin = 'https://' + source.site;
+
+    var vin = cleanText(ddcValue(item.vin || getDdcAttribute(item, 'vin')));
+    if (!vin) return null;
+
+    var condRaw = normalizeCondition(item.condition || item.type || '');
+    var condition = condRaw === 'unknown' ? source.condition : condRaw;
+    var year = toInt(ddcValue(item.year || getDdcAttribute(item, 'year')));
+    var make = cleanText(decodeEntities(ddcValue(item.make || getDdcAttribute(item, 'make'))));
+    var model = cleanText(decodeEntities(ddcValue(item.model || getDdcAttribute(item, 'model'))));
+    var trim = cleanText(decodeEntities(ddcValue(item.trim || item.gvTrim || getDdcAttribute(item, 'trim'))));
+    var title = [year, make, model, trim].filter(Boolean).join(' ')
+      || cleanText(decodeEntities(ddcValue(item.title || item.marketingTitle)));
+
+    var pricing = item.trackingPricing || {};
+    var priceCandidates = [pricing.internetPrice, item.internetPrice, pricing.askingPrice, item.askingPrice, item.salePrice, pricing.salePrice, pricing.retailValue];
+    var price = null;
+    for (var ci = 0; ci < priceCandidates.length; ci++) {
+      var cand = toInt(ddcValue(priceCandidates[ci]));
+      if (cand === null) continue;
+      var sane = sanePrice(cand, condition);
+      if (sane !== null) { price = sane; break; }
+    }
+
+    var miles = firstInt(item.mileage, item.odometer, getDdcAttribute(item, 'odometer'), getDdcAttribute(item, 'mileage'));
+    var photoUrl = findDdcPhotoUrl(item, origin);
+    var vehicleUrl = findDdcVehicleUrl(item, origin);
+    var accountId = cleanText(ddcValue(item.accountId || getDdcAttribute(item, 'accountId')));
+    var accountName = cleanText(ddcValue(item.accountName || getDdcAttribute(item, 'accountName')));
+
+    var row = {
+      vin: vin,
+      account_id: accountId,
+      account_name: accountName,
+      stock_number: cleanText(ddcValue(item.stockNumber || item.stock || getDdcAttribute(item, 'stockNumber'))),
+      condition: condition,
+      source: condition,
+      year: year, make: make, model: model, trim: trim,
+      title: title,
+      price: price,
+      mileage: condition === 'new' ? (miles != null ? miles : 0) : miles,
+      photo_url: photoUrl,
+      vehicle_url: vehicleUrl,
+      is_active: true
+    };
+
+    /* Enrichment — the DDC payload already carries the detail-page
+       fields (the Dec 7 migration columns; the same key set the
+       worker's parseVDP produces), so one DDC run delivers base data
+       AND enrichment together. Keys are emitted only when non-empty.
+       mpg_city / mpg_hwy are NOT emitted: the June attribute request
+       list carries no MPG fields, so those stay with VDP enrichment.
+       drivetrain is DDC's human text ('4WD', 'Four Wheel Drive', …),
+       cleaned but NOT forced into the VDP parser's enum. */
+    var engine = cleanText(decodeEntities(ddcValue(item.engine || getDdcAttribute(item, 'engine'))));
+    if (engine) row.engine = engine;
+    var transmission = cleanText(decodeEntities(ddcValue(item.transmission || getDdcAttribute(item, 'transmission'))));
+    if (transmission) row.transmission = transmission;
+    var drivetrain = cleanText(decodeEntities(ddcValue(item.driveLine || item.drivetrain || getDdcAttribute(item, 'driveLine'))));
+    if (drivetrain) row.drivetrain = drivetrain;
+    var bodyStyle = cleanText(decodeEntities(ddcValue(item.bodyStyle || getDdcAttribute(item, 'bodyStyle'))));
+    if (bodyStyle) row.body_style = bodyStyle;
+    var extColor = cleanText(decodeEntities(ddcValue(item.exteriorColor || item.extColor || getDdcAttribute(item, 'exteriorColor') || getDdcAttribute(item, 'extColor'))));
+    if (extColor) row.exterior_color = extColor;
+    var intColor = cleanText(decodeEntities(ddcValue(item.interiorColor || item.intColor || getDdcAttribute(item, 'interiorColor') || getDdcAttribute(item, 'intColor'))));
+    if (intColor) row.interior_color = intColor;
+
+    var features = ddcFeatures(item);
+    if (features.length) row.features = features;
+
+    var photos = ddcPhotos(item, photoUrl, origin);
+    if (photos.length) row.photos = photos;
+
+    row.store = storeForDdc(row, source);
+    return row;
+  }
+
+  /* ------------------------------------------------------------------
+     DDC widget config — per-domain siteId / pageIds / facet suffix.
+     Springdale's constants are June's, LIVE-VERIFIED 2026-12-07.
+     CDJR's siteId is patterned from its December-proven Dealer.com
+     account ID (pageIds follow June's naming pattern). Farmington
+     has NO entry: its siteId is unknown, so discovery is the only
+     path there and failure lands in 'config-missing' + SRP fallback.
+     Discovery runs first on every domain and overrides this table.
+     ------------------------------------------------------------------ */
+  var DDC_SITE_CONFIGS = {
+    'www.springdale-ford.com': {
+      siteId: 'springdalefordfd',
+      pageIdNew: 'springdalefordfd_SITEBUILDER_INVENTORY_SEARCH_RESULTS_AUTO_NEW_V1_1',
+      pageIdUsed: 'springdalefordfd_SITEBUILDER_INVENTORY_SEARCH_RESULTS_AUTO_USED_V1_1',
+      facetSuffix: '1409943706'
+    },
+    'www.lewischryslerdodge.com': {
+      siteId: 'lewischryslerdodgecllc',
+      pageIdNew: 'lewischryslerdodgecllc_SITEBUILDER_INVENTORY_SEARCH_RESULTS_AUTO_NEW_V1_1',
+      pageIdUsed: 'lewischryslerdodgecllc_SITEBUILDER_INVENTORY_SEARCH_RESULTS_AUTO_USED_V1_1',
+      facetSuffix: null
+    }
+  };
+
+  /* Config discovery: the ws-inv-data widget's own parameters are
+     embedded in the SRP page's HTML / inline scripts. Scan for the
+     pageId pattern (which contains the siteId) and the facet
+     instance id. Returns null when no pageId is found. */
+  function discoverDdcConfig(html) {
+    if (!html) return null;
+    var found = {};
+    var re = /([a-z0-9]+)_SITEBUILDER_INVENTORY_SEARCH_RESULTS_AUTO_(NEW|USED)_V1_1/g;
+    var m;
+    while ((m = re.exec(html)) !== null) {
+      if (!found.siteId) found.siteId = m[1];
+      if (m[2] === 'NEW' && !found.pageIdNew) found.pageIdNew = m[1] + '_SITEBUILDER_INVENTORY_SEARCH_RESULTS_AUTO_NEW_V1_1';
+      if (m[2] === 'USED' && !found.pageIdUsed) found.pageIdUsed = m[1] + '_SITEBUILDER_INVENTORY_SEARCH_RESULTS_AUTO_USED_V1_1';
+    }
+    if (!found.siteId) return null;
+    if (!found.pageIdNew && found.pageIdUsed) found.pageIdNew = found.pageIdUsed.replace('_AUTO_USED_', '_AUTO_NEW_');
+    if (!found.pageIdUsed && found.pageIdNew) found.pageIdUsed = found.pageIdNew.replace('_AUTO_NEW_', '_AUTO_USED_');
+    var fm = String(html).match(/INVENTORY_LISTING_DEFAULT_AUTO_(?:NEW|USED):inventory-listing1_(\d+)/);
+    found.facetSuffix = fm ? fm[1] : null;
+    return found;
+  }
+
+  /* June's request body, parameterized on the discovered/configured
+     widget config. facetInstanceId is included only when a suffix is
+     known (Springdale's constant, or a discovered one) — it is that
+     site's widget instance id and a wrong one is worse than none. */
+  function buildDdcBody(config, condition, start) {
+    var isUsed = condition === 'used';
+    var listingConfigId = isUsed ? 'auto-used' : 'auto-new';
+    var pageAlias = isUsed ? 'INVENTORY_LISTING_DEFAULT_AUTO_USED' : 'INVENTORY_LISTING_DEFAULT_AUTO_NEW';
+    var body = {
+      siteId: config.siteId,
+      locale: 'en_US',
+      device: 'DESKTOP',
+      pageAlias: pageAlias,
+      pageId: isUsed ? config.pageIdUsed : config.pageIdNew,
+      windowId: 'inventory-data-bus2',
+      widgetName: 'ws-inv-data',
+      inventoryParameters: { start: [String(start)] },
+      preferences: {
+        pageSize: '24',
+        'listing.config.id': listingConfigId,
+        'listing.boost.order': 'account,make,model,bodyStyle,trim,optionCodes,modelCode,fuelType',
+        removeEmptyFacets: 'true',
+        removeEmptyConstraints: 'true',
+        'required.display.sets': 'TITLE,IMAGE_ALT,IMAGE_TITLE,PRICE,FEATURED_ITEMS,CALLOUT,LISTING,HIGHLIGHTED_ATTRIBUTES,SUPPLEMENTAL_TITLE',
+        'required.display.attributes': 'accountCity,accountCountry,accountId,accountName,accountState,accountZipcode,askingPrice,attributes,bed,bodyStyle,cab,categoryName,certified,classification,classificationName,comments,daysOnLot,doors,driveLine,engine,engineSize,equipment,extColor,exteriorColor,fuelType,hideInternetPrice,id,incentives,intColor,interiorColor,internetComments,internetPrice,inventoryDate,invoicePrice,key,location,make,marketingTitle,mileage,model,modelCode,msrp,odometer,oemSerialNumber,optionCodes,options,packageCode,parent,parentId,paymentMonthly,payments,primary_image,retailValue,salePrice,status,stockNumber,transmission,trim,type,uuid,video,vin,warrantyDescription,year',
+        geoLocationEnabled: 'false',
+        showFranchiseVehiclesOnly: 'true',
+        sorts: 'year,odometer,internetPrice',
+        sortsTitles: 'YEAR,MILEAGE,PRICE',
+        removeOdometerOnNew: 'true'
+      },
+      includePricing: true,
+      flags: {
+        'vcda-js-environment': 'live',
+        'ws-itemlist-service-version': 'v5',
+        'ws-inv-data-model-version': 'v1',
+        'ws-inv-data-fetch-timeout': 30000,
+        'ws-inv-data-fetch-retries': 2
+      }
+    };
+    if (config.facetSuffix) body.preferences.facetInstanceId = pageAlias + ':inventory-listing1_' + config.facetSuffix;
+    return body;
+  }
+
+  async function fetchDdcPage(source, config, start) {
+    var lastErr = null;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        var res = await fetch('https://' + source.site + DDC_ENDPOINT_PATH, {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'content-type': 'application/json', 'accept': 'application/json, text/plain, */*' },
+          body: JSON.stringify(buildDdcBody(config, source.condition, start))
+        });
+        if (res.ok) return await res.json();
+        lastErr = new Error('DDC HTTP ' + res.status + ' at start ' + start);
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+    throw lastErr || new Error('DDC request failed at start ' + start);
+  }
+
+  /* Collect one source via the DDC data service, with the fallback
+     rules from the header of this section. Returns
+     { vehicles, error, api: { mode, totalCount, note } }. */
+  async function collectSourceDdc(source, progress) {
+    // 1 — widget config: discover from the site's own SRP first (the
+    // page we're standing on when it IS this source's site, else a
+    // fetched SRP), then the built-in constants table.
+    var config = null;
+    var configHow = '';
+    var pageHtml = null;
+    if (typeof document !== 'undefined' && typeof location !== 'undefined' && location.hostname === source.site && document.documentElement) {
+      pageHtml = document.documentElement.outerHTML;
+    }
+    if (!pageHtml) {
+      try {
+        pageHtml = await fetchPageHtml('https://' + source.site + '/' + source.condition + '-inventory/index.htm?start=0');
+      } catch (e) { /* discovery is best-effort */ }
+    }
+    if (pageHtml) {
+      config = discoverDdcConfig(pageHtml);
+      if (config) configHow = 'discovered from the page';
+    }
+    if (!config && DDC_SITE_CONFIGS[source.site]) {
+      config = DDC_SITE_CONFIGS[source.site];
+      configHow = 'built-in constants';
+    }
+    if (!config) {
+      var miss = await collectSource(source, progress);
+      return {
+        vehicles: miss.vehicles, error: miss.error,
+        api: { mode: 'config-missing', totalCount: null, note: 'no DDC widget config discovered or known for ' + source.site + ' — SRP mode used' }
+      };
+    }
+
+    // 2 — paginate the data service until pageInfo.totalCount is
+    // covered (trusting pageInfo.pageSize when present).
+    var all = [];
+    var seen = new Set();
+    var unknown = [];
+    var total = null;
+    var pageSize = DDC_PAGE_SIZE;
+    var start = 0;
+    var pages = 0;
+    var error = null;
+    var firstPage = true;
+    while (pages < DDC_MAX_PAGES) {
+      var data;
+      try {
+        data = await fetchDdcPage(source, config, start);
+      } catch (e) {
+        if (firstPage) {
+          var fb1 = await collectSource(source, progress);
+          return {
+            vehicles: fb1.vehicles, error: fb1.error,
+            api: { mode: 'srp-fallback', totalCount: null, note: 'DDC request failed (' + (e && e.message || e) + ') — SRP mode used' }
+          };
+        }
+        error = 'DDC stopped at start ' + start + ': ' + (e && e.message || e) + ' — keeping the ' + all.length + ' vehicles already collected';
+        break;
+      }
+      if (!data || !Array.isArray(data.inventory)) {
+        if (firstPage) {
+          var fb2 = await collectSource(source, progress);
+          return {
+            vehicles: fb2.vehicles, error: fb2.error,
+            api: { mode: 'srp-fallback', totalCount: null, note: 'DDC response had no inventory array — SRP mode used' }
+          };
+        }
+        error = 'DDC response at start ' + start + ' had no inventory array — keeping the ' + all.length + ' vehicles already collected';
+        break;
+      }
+      firstPage = false;
+      if (data.pageInfo) {
+        if (data.pageInfo.totalCount != null && Number(data.pageInfo.totalCount) >= 0) total = Number(data.pageInfo.totalCount);
+        var ps = parseInt(data.pageInfo.pageSize, 10);
+        if (ps > 0) pageSize = ps;
+      }
+      if (!data.inventory.length) break; // empty page — done (totalCount 0 is a success state)
+      var fresh = 0;
+      for (var i = 0; i < data.inventory.length; i++) {
+        var row = normalizeDdcItem(data.inventory[i], source);
+        if (!row || seen.has(row.vin)) continue;
+        seen.add(row.vin);
+        all.push(row);
+        fresh++;
+        if (row.account_id && !ACCOUNT_STORES[row.account_id] && !unknown.includes('accountId ' + row.account_id)) {
+          unknown.push('accountId ' + row.account_id);
+        }
+        if (row.account_name && !storeFromAccountName(row.account_name) && !(row.account_id && ACCOUNT_STORES[row.account_id])
+            && !unknown.includes('accountName "' + row.account_name + '"')) {
+          unknown.push('accountName "' + row.account_name + '"');
+        }
+      }
+      pages++;
+      if (progress) progress({ type: 'page', source: source, page: pages, pages: total != null ? Math.ceil(total / pageSize) : pages, count: all.length });
+      if (!fresh) break; // page repeated — end of feed
+      if (total != null && all.length >= total) break;
+      start += pageSize;
+    }
+    var note = 'config ' + configHow;
+    if (unknown.length) note += '; UNKNOWN accounts (store used a fallback): ' + unknown.join(', ');
+    return {
+      vehicles: all,
+      error: error,
+      api: { mode: error ? 'ddc-failed' : 'ddc', totalCount: total, note: note }
+    };
+  }
+
   /* ------------------------------------------------------------------
      Collection engine (browser fetch version of the worker's
      fetchSource). Pages are fetched same-origin from inside the
@@ -247,23 +773,28 @@
 
   /* ------------------------------------------------------------------
      Push. Rows are POSTed to the importer in batches of <=100.
-     seller_id is stripped right before sending — exactly like the
-     worker's own import path does — because the vehicles table has
-     no seller_id column; the value has already done its job by then
-     (it set each row's store). A failed batch retries once and is
-     then reported, never silently dropped.
+     Internal attribution fields are stripped right before sending —
+     exactly like the worker's own import path does — because the
+     vehicles table has no seller_id / account_id / account_name
+     columns; the values have already done their job by then (they
+     set each row's store). A failed batch retries once and is then
+     reported, never silently dropped.
      ------------------------------------------------------------------ */
+  function toPushRow(v) {
+    var row = Object.assign({}, v);
+    delete row.seller_id;
+    delete row.account_id;
+    delete row.account_name;
+    return row;
+  }
+
   async function pushVehicles(vehicles, progress) {
     var pushed = 0;
     var failures = [];
     var batches = Math.ceil(vehicles.length / BATCH_SIZE);
     for (var i = 0; i < vehicles.length; i += BATCH_SIZE) {
       var batchNo = i / BATCH_SIZE + 1;
-      var batch = vehicles.slice(i, i + BATCH_SIZE).map(function (v) {
-        var row = Object.assign({}, v);
-        delete row.seller_id;
-        return row;
-      });
+      var batch = vehicles.slice(i, i + BATCH_SIZE).map(toPushRow);
       var ok = false;
       var detail = '';
       for (var attempt = 0; attempt < 2 && !ok; attempt++) {
@@ -299,15 +830,17 @@
     for (var s = 0; s < sources.length; s++) {
       var source = sources[s];
       if (progress) progress({ type: 'source-start', source: source });
-      var collected = await collectSource(source, progress);
+      var collected = await collectSourceDdc(source, progress);
       var entry = {
         source: source.site + '/' + source.condition,
         label: source.label || source.site + ' ' + source.condition,
         collected: collected.vehicles.length,
         pushed: 0,
         error: collected.error || null,
-        failures: []
+        failures: [],
+        api: collected.api || null
       };
+      if (progress) progress({ type: 'api-status', source: source, api: entry.api });
       if (collected.vehicles.length) {
         var res = await pushVehicles(collected.vehicles, progress);
         entry.pushed = res.pushed;
@@ -374,6 +907,9 @@
         ui.line('— ' + (evt.source.label || evt.source.site + ' ' + evt.source.condition) + ' —');
       } else if (evt.type === 'page') {
         ui.line(evt.source.site + ' ' + evt.source.condition + ': page ' + evt.page + '/' + evt.pages + ' — ' + evt.count + ' vehicles so far');
+      } else if (evt.type === 'api-status') {
+        var a = evt.api || {};
+        ui.line('  inventory via: ' + (a.mode || 'unknown') + (a.totalCount != null ? ' — ' + a.totalCount + ' vehicles listed' : '') + (a.note ? ' — ' + a.note : ''), a.mode === 'ddc' ? '#9fd89f' : '#ffb060');
       } else if (evt.type === 'push') {
         if (evt.ok) ui.line('  pushed batch ' + evt.batch + '/' + evt.batches + ' (' + evt.count + ' vehicles) ✓');
         else ui.line('  BATCH ' + evt.batch + '/' + evt.batches + ' FAILED (' + evt.error + ') — ' + evt.count + ' vehicles NOT pushed', '#ff8080');
@@ -419,6 +955,14 @@
     storeFor: storeFor,
     parseCards: parseCards,
     collectSource: collectSource,
+    ACCOUNT_STORES: ACCOUNT_STORES,
+    storeFromAccountName: storeFromAccountName,
+    normalizeDdcItem: normalizeDdcItem,
+    buildDdcBody: buildDdcBody,
+    discoverDdcConfig: discoverDdcConfig,
+    DDC_SITE_CONFIGS: DDC_SITE_CONFIGS,
+    collectSourceDdc: collectSourceDdc,
+    toPushRow: toPushRow,
     pushVehicles: pushVehicles,
     runSources: runSources,
     runForCurrentHost: runForCurrentHost,

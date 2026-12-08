@@ -18,6 +18,9 @@
       line('— ' + (evt.source.label || evt.source.site + ' ' + evt.source.condition) + ' —');
     } else if (evt.type === 'page') {
       line(evt.source.site + ' ' + evt.source.condition + ': page ' + evt.page + '/' + evt.pages + ' — ' + evt.count + ' vehicles so far');
+    } else if (evt.type === 'api-status') {
+      var a = evt.api || {};
+      line('  inventory via: ' + (a.mode || 'unknown') + (a.totalCount != null ? ' — ' + a.totalCount + ' vehicles listed' : '') + (a.note ? ' — ' + a.note : ''), a.mode === 'ddc' ? 'ok' : 'warn');
     } else if (evt.type === 'push') {
       if (evt.ok) line('  pushed batch ' + evt.batch + '/' + evt.batches + ' (' + evt.count + ' vehicles) ✓');
       else line('  BATCH ' + evt.batch + '/' + evt.batches + ' FAILED (' + evt.error + ') — ' + evt.count + ' vehicles NOT pushed', 'err');

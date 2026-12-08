@@ -4,12 +4,16 @@
    asserts the mapped rows match worker parseCards semantics:
    VIN/stock/price/photo/seller extraction, entity decoding, the
    "Please Call" residue-price rule, and store attribution.
+   A second suite covers the v2 DDC data-service mode:
+   normalizeDdcItem against synthetic DDC items (June-worker-shaped),
+   buildDdcBody against the springdale constants, and
+   discoverDdcConfig against a fake SRP snippet.
 
    Run:  node collector/test/parse.test.js
 */
 'use strict';
 const assert = require('node:assert');
-const { parseCards, sanePrice, storeFor } = require('../collector.js');
+const { parseCards, sanePrice, storeFor, normalizeDdcItem, buildDdcBody, discoverDdcConfig, DDC_SITE_CONFIGS, toPushRow } = require('../collector.js');
 
 const fixtureVehicles = [
   {
@@ -135,7 +139,172 @@ assert.strictEqual(
   'Lewis Chrysler Dodge Jeep Ram'
 );
 
+/* =====================================================================
+   v2 — DDC data-service mode (normalizeDdcItem / buildDdcBody).
+   Fixtures are synthetic DDC inventory items modeled on the June
+   worker's normalizeDdcVehicle inputs: trackingPricing, an attributes
+   array, account fields, equipment lists, image arrays.
+   ===================================================================== */
+const ddcSourceNew = { site: 'www.springdale-ford.com', condition: 'new', feed: 'shared' };
+const ddcSourceCdjr = { site: 'www.lewischryslerdodge.com', condition: 'new', feed: 'cdjr' };
+
+// --- Item A: full vehicle. Specs live ONLY in the attributes array;
+// primary_image + images carry thumb_ URLs; equipment mixes strings
+// and {label}/{value} objects; accountId is a Fayetteville account on
+// the shared Springdale feed. ---
+const itemA = {
+  vin: '1FTFW1E84TFA10001',
+  stockNumber: 'TFA10001',
+  condition: 'New',
+  year: 2026,
+  make: 'Ford',
+  model: 'F-150',
+  trim: 'Lariat&reg;',
+  trackingPricing: { internetPrice: 65495, msrp: 71000 },
+  accountId: 'lewisfordfd',
+  link: 'https://www.springdale-ford.com/new/Ford/2026-Ford-F-150-fayetteville-1FTFW1E84TFA10001.htm',
+  primary_image: 'https://pictures.dealer.com/l/lewisfordfd/111/thumb_main.jpg',
+  images: [
+    'https://pictures.dealer.com/l/lewisfordfd/111/thumb_main.jpg',
+    'https://pictures.dealer.com/l/lewisfordfd/111/side.jpg',
+    { url: 'https://pictures.dealer.com/l/lewisfordfd/111/rear.jpg' }
+  ],
+  equipment: ['Heated Seats', { label: 'Navigation System' }, { value: 'Tow Package' }, 'Heated Seats'],
+  attributes: [
+    { name: 'engine', value: '3.5L V6 EcoBoost' },
+    { name: 'transmission', value: '10-Speed Automatic' },
+    { name: 'driveLine', value: '4WD' },
+    { name: 'bodyStyle', value: 'Crew Cab Pickup' },
+    { name: 'exteriorColor', value: 'Carbonized Gray' },
+    { name: 'interiorColor', value: 'Black Onyx' }
+  ]
+};
+const rowA = normalizeDdcItem(itemA, ddcSourceNew);
+assert.strictEqual(rowA.vin, '1FTFW1E84TFA10001');
+assert.strictEqual(rowA.stock_number, 'TFA10001');
+assert.strictEqual(rowA.condition, 'new');
+assert.strictEqual(rowA.year, 2026);
+assert.strictEqual(rowA.make, 'Ford');
+assert.strictEqual(rowA.model, 'F-150');
+assert.strictEqual(rowA.trim, 'Lariat®', '&reg; decoded in DDC trim');
+assert.strictEqual(rowA.title, '2026 Ford F-150 Lariat®');
+assert.strictEqual(rowA.price, 65495);
+assert.strictEqual(rowA.mileage, 0, 'new DDC vehicle without mileage defaults to 0');
+assert.strictEqual(rowA.store, 'Lewis Ford Fayetteville', 'store from accountId map');
+assert.strictEqual(rowA.engine, '3.5L V6 EcoBoost', 'engine from attributes array');
+assert.strictEqual(rowA.transmission, '10-Speed Automatic');
+assert.strictEqual(rowA.drivetrain, '4WD');
+assert.strictEqual(rowA.body_style, 'Crew Cab Pickup');
+assert.strictEqual(rowA.exterior_color, 'Carbonized Gray');
+assert.strictEqual(rowA.interior_color, 'Black Onyx');
+assert.deepStrictEqual(rowA.features, ['Heated Seats', 'Navigation System', 'Tow Package'], 'features unwrapped + deduped');
+assert.strictEqual(rowA.photo_url, 'https://pictures.dealer.com/l/lewisfordfd/111/main.jpg', 'thumb_ stripped from lead photo');
+assert.deepStrictEqual(rowA.photos, [
+  'https://pictures.dealer.com/l/lewisfordfd/111/main.jpg',
+  'https://pictures.dealer.com/l/lewisfordfd/111/side.jpg',
+  'https://pictures.dealer.com/l/lewisfordfd/111/rear.jpg'
+], 'photos: lead first, thumb_ stripped, {url} entries unwrapped');
+assert.strictEqual(rowA.vehicle_url, 'https://www.springdale-ford.com/new/Ford/2026-Ford-F-150-fayetteville-1FTFW1E84TFA10001.htm');
+assert.strictEqual(rowA.is_active, true);
+assert.ok(!('msrp' in rowA), 'msrp is never emitted (PostgREST would reject it)');
+assert.ok(!('rawDdcId' in rowA), 'rawDdcId is never emitted');
+// The /push shape: internal attribution fields stripped by toPushRow.
+const pushedA = toPushRow(rowA);
+assert.ok(!('account_id' in pushedA), 'account_id stripped before push');
+assert.ok(!('account_name' in pushedA), 'account_name stripped before push');
+assert.strictEqual(pushedA.store, 'Lewis Ford Fayetteville', 'store survives the strip');
+assert.strictEqual(pushedA.price, 65495);
+
+// --- Item B: "Please Call" residue price in trackingPricing, used,
+// CDJR account. The $129 residue must NOT survive sanePrice. ---
+const itemB = {
+  vin: '1C4HJXEN5TW200002',
+  stockNumber: 'TW200002',
+  type: 'Used',
+  year: 2021,
+  make: 'Jeep',
+  model: 'Wrangler',
+  trackingPricing: { internetPrice: 129 },
+  accountId: 'lewischryslerdodgecllc',
+  mileage: 45210
+};
+const rowB = normalizeDdcItem(itemB, ddcSourceCdjr);
+assert.strictEqual(rowB.condition, 'used', 'condition from item.type');
+assert.strictEqual(rowB.price, null, 'residue internetPrice $129 on a used vehicle becomes null');
+assert.strictEqual(rowB.store, 'Lewis Chrysler Dodge Jeep Ram', 'store from CDJR accountId');
+assert.strictEqual(rowB.mileage, 45210);
+
+// --- Item B2: the residue must not shadow a real price further down
+// June's candidate chain either. ---
+const itemB2 = {
+  vin: '1C4HJXEN5TW200099',
+  stockNumber: 'TW200099',
+  type: 'Used',
+  year: 2022,
+  make: 'Jeep',
+  model: 'Gladiator',
+  trackingPricing: { internetPrice: 129 },
+  askingPrice: 38995,
+  accountId: 'lewischryslerdodgecllc'
+};
+assert.strictEqual(normalizeDdcItem(itemB2, ddcSourceCdjr).price, 38995, 'real askingPrice wins over residue internetPrice');
+
+// --- Item C: identity lives only in attributes / trackingAttributes;
+// no accountId — the store must come from the patterned accountName. ---
+const itemC = {
+  attributes: [
+    { name: 'vin', value: '1FA6P8CF0T5300003' },
+    { name: 'stockNumber', value: 'T5300003' },
+    { name: 'year', value: '2026' },
+    { name: 'accountName', value: 'Lewis Ford of Fayetteville' }
+  ],
+  trackingAttributes: [
+    { name: 'make', value: 'Ford' },
+    { name: 'model', value: 'Mustang' }
+  ]
+};
+const rowC = normalizeDdcItem(itemC, ddcSourceNew);
+assert.strictEqual(rowC.vin, '1FA6P8CF0T5300003', 'vin from attributes');
+assert.strictEqual(rowC.stock_number, 'T5300003', 'stock from attributes');
+assert.strictEqual(rowC.year, 2026, 'year from attributes');
+assert.strictEqual(rowC.make, 'Ford', 'make from trackingAttributes');
+assert.strictEqual(rowC.model, 'Mustang');
+assert.strictEqual(rowC.account_id, null);
+assert.strictEqual(rowC.store, 'Lewis Ford Fayetteville', 'store from patterned accountName (lewis ford + fayetteville)');
+assert.strictEqual(rowC.condition, 'new', 'unknown condition falls back to the source condition');
+assert.strictEqual(rowC.mileage, 0);
+
+// --- No VIN -> no row. ---
+assert.strictEqual(normalizeDdcItem({ make: 'Ford', model: 'F-150' }, ddcSourceNew), null, 'item without a VIN maps to null');
+
+// --- buildDdcBody: June's shape, springdale constants. ---
+const springdaleCfg = DDC_SITE_CONFIGS['www.springdale-ford.com'];
+const bodyNew = buildDdcBody(springdaleCfg, 'new', 0);
+assert.strictEqual(bodyNew.siteId, 'springdalefordfd');
+assert.strictEqual(bodyNew.pageId, 'springdalefordfd_SITEBUILDER_INVENTORY_SEARCH_RESULTS_AUTO_NEW_V1_1');
+assert.strictEqual(bodyNew.pageAlias, 'INVENTORY_LISTING_DEFAULT_AUTO_NEW');
+assert.strictEqual(bodyNew.preferences['listing.config.id'], 'auto-new');
+assert.deepStrictEqual(bodyNew.inventoryParameters.start, ['0']);
+assert.strictEqual(bodyNew.preferences.facetInstanceId, 'INVENTORY_LISTING_DEFAULT_AUTO_NEW:inventory-listing1_1409943706');
+const bodyUsed = buildDdcBody(springdaleCfg, 'used', 24);
+assert.strictEqual(bodyUsed.pageId, 'springdalefordfd_SITEBUILDER_INVENTORY_SEARCH_RESULTS_AUTO_USED_V1_1');
+assert.strictEqual(bodyUsed.pageAlias, 'INVENTORY_LISTING_DEFAULT_AUTO_USED');
+assert.strictEqual(bodyUsed.preferences['listing.config.id'], 'auto-used');
+assert.deepStrictEqual(bodyUsed.inventoryParameters.start, ['24']);
+
+// --- discoverDdcConfig: pageIds + facet suffix out of page HTML. ---
+const fakeSrp = '<html><script>var cfg = { pageId: "lewischryslerdodgecllc_SITEBUILDER_INVENTORY_SEARCH_RESULTS_AUTO_NEW_V1_1", facet: "INVENTORY_LISTING_DEFAULT_AUTO_NEW:inventory-listing1_999" };</script></html>';
+const discovered = discoverDdcConfig(fakeSrp);
+assert.strictEqual(discovered.siteId, 'lewischryslerdodgecllc');
+assert.strictEqual(discovered.pageIdNew, 'lewischryslerdodgecllc_SITEBUILDER_INVENTORY_SEARCH_RESULTS_AUTO_NEW_V1_1');
+assert.strictEqual(discovered.pageIdUsed, 'lewischryslerdodgecllc_SITEBUILDER_INVENTORY_SEARCH_RESULTS_AUTO_USED_V1_1', 'missing pageId derived by pattern');
+assert.strictEqual(discovered.facetSuffix, '999');
+assert.strictEqual(discoverDdcConfig('<html>no widget here</html>'), null);
+
 console.log('parse.test.js — ALL ASSERTIONS PASSED');
 console.log('  vehicle 1:', v1.title, '| $' + v1.price, '|', v1.store);
 console.log('  vehicle 2:', v2.title, '| price', v2.price, '|', v2.store);
 console.log('  vehicle 3:', v3.title, '| $' + v3.price, '|', v3.store);
+console.log('  DDC item A:', rowA.title, '| $' + rowA.price, '|', rowA.store, '| photos:', rowA.photos.length, '| features:', rowA.features.length);
+console.log('  DDC item B:', rowB.title, '| price', rowB.price, '|', rowB.store);
+console.log('  DDC item C:', rowC.title, '| store via accountName:', rowC.store);

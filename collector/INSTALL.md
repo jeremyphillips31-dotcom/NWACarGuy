@@ -2,27 +2,60 @@
 
 The dealer websites block automated server fetching, so the inventory
 for nwacarguy.com gets collected from inside a real Chrome browser —
-the way it was done originally. The collector reads each store's
-inventory pages, gathers every vehicle, and pushes them to the
-website's database. There are three ways to run it, easiest first.
-All three use the same collector (`collector.js`), so they all produce
-identical results.
+the way it was done originally. There are three ways to run it,
+easiest first. All three use the same collector (`collector.js`), so
+they all produce identical results.
+
+**How it collects (v2):** the collector's first choice is to ask each
+site's own inventory data service — the same behind-the-scenes feed
+the site's inventory pages use, and the same approach as the original
+June 2026 setup. That service only answers requests coming from a
+real browser, which is why the collector runs in Chrome. It returns
+everything at once: VINs, prices, mileage, photos, **and** the
+detail-page extras (engine, transmission, colors, equipment, full
+photo galleries), so one run refreshes the listings and the vehicle
+detail pages together. If a store's data service ever refuses, the
+collector automatically falls back to reading the inventory pages the
+v1 way for that store, and the run summary says so — see "inventory
+via" below.
 
 **What a successful run looks like:** a small black panel (or results
 page) counts up page by page — "page 3/17 — 72 vehicles so far" — then
 shows each push batch landing, and ends with a green
 **DONE — collected N, pushed N vehicles to nwacarguy.com ✓**.
-Roughly what to expect per source (December 2026 numbers — they'll
-drift as inventory changes):
+Each store also gets an **"inventory via:"** line. Read it like this:
 
-| Source | Vehicles (approx.) |
-|---|---|
-| Springdale Ford site — new | ~399 |
-| Springdale Ford site — used | ~339 |
-| Lewis Chrysler Dodge Jeep Ram — new | ~148 |
-| Lewis Farmington — new | 0 (normal — that store's stock comes through the other feeds) |
+- `ddc` — the data service answered. The number after it is the
+  store's own vehicle count from the service itself. This is the
+  normal, healthy result.
+- `srp-fallback` — the data service refused, so the collector read
+  the pages the v1 way instead. The data is still good; it's a
+  heads-up, not an error.
+- `config-missing` — the collector couldn't find that site's data
+  service settings at all and used the v1 page method. **Watch for
+  this on Farmington especially** (see the table note).
+- `ddc-failed` — the service answered, then stopped partway; the
+  vehicles collected up to that point were still pushed.
+- The line may also name **UNKNOWN accounts** — a store label the
+  collector didn't recognize, where it had to guess the store from
+  other clues. If you ever see that, mention it; it's a one-line fix.
 
-If a number is wildly off (like 0 where ~400 belongs), something
+Roughly what to expect per source:
+
+| Source | Vehicles | Status |
+|---|---|---|
+| Springdale Ford site — new | 399 | **live-verified** (the service's own count, Dec 7) |
+| Springdale Ford site — used | ~339 | to be confirmed on the first v2 run |
+| Lewis Chrysler Dodge Jeep Ram — new | ~148 | to be confirmed on the first v2 run |
+| Lewis Farmington — new | 0 | **0 via the data service is success** — that store has no new-inventory feed of its own; its stock arrives through the other stores' feeds |
+
+Two Farmington notes: if its line says `ddc` with 0 vehicles, that's
+a clean result. If it says `config-missing`, the collection still
+worked (v1 page method), but tell us — Farmington is the one store
+whose data-service settings can't be looked up in advance, only
+discovered from its pages at run time.
+
+If any number is wildly off (like 0 where ~400 belongs), something
 changed on that site — that's the signal to speak up, not a number to
 ignore.
 
@@ -101,8 +134,9 @@ Runs by itself every night at 2:30 AM and keeps a log. One-time setup:
    Done. It runs at 2:30 AM nightly; if the Mac is asleep then, it
    runs when the Mac next wakes — a run is late, never skipped.
 6. **The log** is `collector.log` in the `mac-runner` folder — one
-   block per night, with the per-store counts. To stop the nightly
-   runs: `launchctl unload ~/Library/LaunchAgents/com.nwacarguy.collector.plist`.
+   block per night, with the per-store counts and each store's
+   "inventory via" mode. To stop the nightly runs:
+   `launchctl unload ~/Library/LaunchAgents/com.nwacarguy.collector.plist`.
 
 ---
 
