@@ -134,10 +134,61 @@ h2.section { max-width: 1080px; margin: 42px auto 0; padding: 0 20px; font-size:
 .bucket-btn .bucket-count { display: block; font-family: Arial, sans-serif; font-weight: 700; font-size: 13px; color: var(--muted); margin-top: 2px; letter-spacing: 0; }
 .bucket-btn:hover { border-color: var(--amber); }
 .bucket-btn.active { border-color: var(--amber); background: #fff8e8; color: var(--ink); }
-.more-filters.inv-filters { grid-template-columns: repeat(3, 1fr); }
+.more-filters.inv-filters { grid-template-columns: repeat(4, 1fr); }
 @media (max-width: 760px) {
   .bucket-switch { grid-template-columns: 1fr; }
   .more-filters.inv-filters { grid-template-columns: 1fr 1fr; }
+}
+
+/* ------------------------------------------------- inventory filtering */
+.filters-actions { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 14px; flex-wrap: wrap; }
+#more-panel { margin-top: 4px; }
+.facet-checks { display: flex; flex-wrap: wrap; gap: 10px 24px; margin-top: 14px; }
+.facet-checks label { display: flex; align-items: center; gap: 7px; font-size: 14.5px; font-weight: 600; cursor: pointer; }
+.facet-checks input { width: 17px; height: 17px; accent-color: var(--gold); }
+.facet-count { color: var(--muted-2); font-weight: 400; font-size: 13px; }
+.facet-note { font-size: 12.5px; color: var(--muted-2); line-height: 1.5; margin: 12px 0 0; max-width: 720px; }
+
+/* ------------------------------------------------------------ card links */
+.card a.card-photo { display: block; }
+.card h3 a.card-title { text-decoration: none; color: inherit; }
+.card h3 a.card-title:hover { color: var(--gold-dark); }
+
+/* ---------------------------------------------------------- vehicle page */
+.veh-wrap { max-width: 1080px; margin: 0 auto; padding: 0 20px; }
+.veh-loading { max-width: 1080px; margin: 30px auto; padding: 0 20px; color: var(--muted); }
+.back-link { display: inline-block; margin: 18px 0 4px; font-weight: 700; color: var(--gold); text-decoration: none; font-size: 15px; }
+.back-link:hover { color: var(--gold-dark); text-decoration: underline; }
+.vehicle-page { display: grid; grid-template-columns: 1.15fr 1fr; gap: 30px; margin-top: 12px; align-items: start; }
+.gallery-main { width: 100%; border-radius: var(--radius); display: block; background: var(--bg-soft); aspect-ratio: 4 / 3; object-fit: cover; }
+.thumbs { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.thumb { border: 2px solid var(--line); border-radius: 9px; padding: 0; background: none; cursor: pointer; width: 84px; height: 60px; overflow: hidden; }
+.thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.thumb:hover { border-color: var(--amber); }
+.thumb.active { border-color: var(--amber); box-shadow: 0 0 0 1px var(--amber); }
+.vehicle-info h1 { font-size: clamp(26px, 3.6vw, 36px); margin: 0; line-height: 1.15; }
+.vehicle-info .meta { color: var(--muted-2); font-size: 14.5px; margin: 8px 0 12px; line-height: 1.5; }
+.vehicle-info .price.big { font-size: 33px; font-weight: 700; color: var(--ink-soft); }
+.vehicle-info .guarantee { font-size: 14px; color: var(--muted); margin: 9px 0 0; line-height: 1.5; }
+.detail-ctas { display: flex; gap: 12px; flex-wrap: wrap; margin: 20px 0 6px; }
+.spec-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 24px; margin-top: 20px; }
+.spec { border-top: 1px solid var(--line); padding-top: 8px; }
+.spec b { display: block; font-size: 11.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted-2); margin-bottom: 3px; }
+.spec span { font-size: 15.5px; color: var(--ink-soft); }
+.sticker-line { margin: 20px 0 0; }
+.sticker-link { font-size: 13px; color: var(--muted); }
+.features-block { margin-top: 34px; }
+.features-block h2 { font-size: 24px; margin: 0 0 10px; }
+.features-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 6px 26px; }
+.features-list li { font-size: 14.5px; color: #3c4656; line-height: 1.45; padding-left: 16px; position: relative; }
+.features-list li::before { content: ''; position: absolute; left: 0; top: 8px; width: 6px; height: 6px; border-radius: 50%; background: var(--amber); }
+.features-list.collapsed li.extra { display: none; }
+.features-block .link-btn { margin-top: 10px; padding-left: 0; }
+.veh-wrap h2.section { margin-left: 0; padding: 0; }
+@media (max-width: 760px) {
+  .vehicle-page { grid-template-columns: 1fr; }
+  .features-list { grid-template-columns: 1fr; }
+  .spec-grid { grid-template-columns: 1fr 1fr; }
 }
 
 /* ------------------------------------------------------------------ tips */

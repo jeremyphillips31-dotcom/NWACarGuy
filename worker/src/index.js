@@ -8,6 +8,15 @@
 //            vehicle_url, store, ...) — used when the dealer sites block
 //            server-side fetching and the data has to be collected
 //            through a real browser instead.
+// Enrichment: after each part's base upsert, the part spends its leftover
+//            subrequest budget fetching vehicle detail pages (VDPs) for a
+//            rotating slice of its vehicles and stores the photo gallery,
+//            colors, engine/transmission/drivetrain, body style, MPG and
+//            the features list (columns added by
+//            supabase/migrations/2026-12-07-vehicle-enrichment.sql).
+//            Manual kick: POST /enrich?part=<part> with the same secret.
+//            Enrichment is strictly best-effort — it can never break or
+//            block the base import.
 //
 // Sources (Dealer.com sites, server-rendered SRP pages, 24 vehicles/page):
 //   - springdale-ford.com new+used  -> shared feed: Springdale Ford,
@@ -96,13 +105,15 @@ function sanePrice(price, condition) {
 }
 
 // Applied to every row right before upsert, so both the SRP parser and
-// the /push fallback path store clean names and sane prices.
+// the /push fallback path store clean names and sane prices. The price
+// is only touched when the row actually carries one — enrichment rows
+// (vin + detail fields only) must never null out a stored price.
 function cleanVehicle(v) {
   const out = { ...v };
   for (const f of ['make', 'model', 'trim', 'title']) {
     if (typeof out[f] === 'string') out[f] = decodeEntities(out[f]);
   }
-  out.price = sanePrice(out.price, (out.condition || '').toLowerCase());
+  if ('price' in out) out.price = sanePrice(out.price, (out.condition || '').toLowerCase());
   return out;
 }
 
@@ -213,6 +224,300 @@ async function supabaseUpsert(env, vehicles) {
   }
 }
 
+/* ------------------------------------------------------------ enrichment
+   The SRP feed carries one lead photo and basic fields only. The detail
+   page (VDP) for each vehicle has the full gallery, the overview specs
+   (colors, engine, transmission, drivetrain, fuel economy) and the full
+   specifications/feature list. Each import part enriches a rotating
+   slice of its own vehicles after its base upsert, sized to stay inside
+   the free-plan 50-subrequest ceiling alongside the SRP fetches:
+   never-enriched vehicles first (newest inventory first), then the
+   stalest enrichments (>48h) as budget allows. A vehicle only gets its
+   enriched_at stamp on a successful parse, so blocked/failed pages are
+   retried on later cycles. Before the enrichment migration runs, the
+   candidate query fails (unknown column) and enrichment quietly no-ops.
+------------------------------------------------------------------------- */
+const BROWSER_HEADERS = { 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36', 'Accept': 'text/html,application/xhtml+xml', 'Accept-Language': 'en-US,en;q=0.9' };
+
+const ENRICH_BUDGET = { 'shared-new': 14, 'shared-used': 20, 'cdjr': 30, 'farmington': 30 };
+const ENRICH_SLICES = {
+  'shared-new': 'condition=eq.new&store=in.("Springdale Ford","Lewis Ford Fayetteville")',
+  'shared-used': 'condition=eq.used',
+  'cdjr': 'condition=eq.new&store=eq.Lewis Chrysler Dodge Jeep Ram',
+  'farmington': 'store=eq.Lewis Automotive Farmington'
+};
+
+function ldJsonBlocks(html) {
+  return [...html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/gi)].map(x => x[1]);
+}
+
+// Find the vehicle object inside a VDP's JSON-LD (top level, @graph,
+// mainEntity, or nested item), preferring an exact VIN match.
+function findVehicleObject(html, vin) {
+  for (const raw of ldJsonBlocks(html)) {
+    let data;
+    try { data = JSON.parse(raw); } catch (e) { continue; }
+    const objs = [];
+    const walk = (o) => {
+      if (!o || typeof o !== 'object') return;
+      if (Array.isArray(o)) { o.forEach(walk); return; }
+      objs.push(o);
+      if (o['@graph']) walk(o['@graph']);
+      if (o.mainEntity) walk(o.mainEntity);
+      if (o.item) walk(o.item);
+    };
+    walk(data);
+    const typed = objs.filter(o => /car|vehicle|product/i.test(String(o['@type'] || '')) || o.vehicleIdentificationNumber);
+    if (!typed.length) continue;
+    return typed.find(o => vin && o.vehicleIdentificationNumber === vin) || typed[0];
+  }
+  return null;
+}
+
+function ldString(x) {
+  if (x == null) return null;
+  if (typeof x === 'string') return decodeEntities(x).trim() || null;
+  if (typeof x === 'object') {
+    if (x.name) return decodeEntities(String(x.name)).trim() || null;
+    if (x['@type']) {
+      const tail = String(x['@type']).split('/').pop().replace(/Configuration$/, '');
+      return tail || null;
+    }
+  }
+  return null;
+}
+
+function parseMpgPair(s) {
+  const m = String(s || '').match(/(\d{1,3})\s*\/\s*(\d{1,3})/);
+  return m ? { city: Number(m[1]), hwy: Number(m[2]) } : null;
+}
+
+const OVERVIEW_LABELS = ['Exterior Color', 'Interior Color', 'Fuel Economy', 'Transmission', 'Drivetrain', 'Engine', 'Body Style', 'Odometer', 'MPG City', 'MPG Highway', 'City MPG', 'Highway MPG', 'VIN', 'Stock Number', 'Trim', 'MSRP', 'Price'];
+
+// The VDP overview is a label/value list ("Exterior Color: Red, Interior
+// Color: Mesa, Fuel Economy: 17/23 MPG City/Hwy, ..."). Strip a window of
+// the page around it to plain text, locate every known label in it, and
+// take each value as the text between its label and the next one — this
+// survives both the "Label Value" markup form and the comma-separated
+// "Label, Value," text form.
+function overviewValue(html, label) {
+  const anchor = html.search(/Exterior Color/i);
+  if (anchor < 0) return null;
+  const plain = text(html.slice(Math.max(0, anchor - 300), anchor + 4000));
+  const escRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const hits = [];
+  for (const l of OVERVIEW_LABELS) {
+    const m = plain.match(new RegExp('\\b' + escRe(l) + '\\b', 'i'));
+    if (m) hits.push({ label: l, start: m.index, end: m.index + m[0].length });
+  }
+  hits.sort((a, b) => a.start - b.start);
+  const i = hits.findIndex(h => h.label === label);
+  if (i < 0) return null;
+  const from = hits[i].end;
+  const to = i + 1 < hits.length ? hits[i + 1].start : Math.min(plain.length, from + 90);
+  let val = plain.slice(from, to).replace(/^[\s:,]+/, '').replace(/[\s,]+$/, '').trim();
+  if (i + 1 >= hits.length) {
+    // Last label in the overview: its value runs into whatever section
+    // follows on the page. Cut it at the first section-heading word.
+    const cut = val.search(/\b(Specifications|Features|Equipment|Notes|Description|Highlights|Warranty|Disclaimer)\b/i);
+    if (cut > 0) val = val.slice(0, cut).replace(/[\s,]+$/, '').trim();
+  }
+  return val && val.length <= 120 ? decodeEntities(val) : null;
+}
+
+function extractFeatures(html) {
+  const heads = [...html.matchAll(/<(h2|h3|h4)[^>]*>([\s\S]*?)<\/\1>/gi)];
+  let region = null;
+  for (const h of heads) {
+    const t = text(h[2]).toLowerCase();
+    if (/full specifications|specifications|standard features|features|equipment/.test(t)) {
+      region = html.slice(h.index, h.index + 80000);
+      break;
+    }
+  }
+  if (!region) return [];
+  const nextHead = region.slice(20).search(/<h2|<h3/i);
+  if (nextHead > 0) region = region.slice(0, nextHead + 20);
+  const items = [...region.matchAll(/<li[^>]*>([\s\S]*?)<\/li>/gi)]
+    .map(m => decodeEntities(text(m[1])))
+    .filter(s => s.length >= 2 && s.length <= 160);
+  const seen = new Set();
+  const out = [];
+  for (const s of items) {
+    const key = s.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(s);
+    if (out.length >= 80) break;
+  }
+  // A handful of items or fewer means we matched the wrong list on the
+  // page (nav, footer) — the real specifications list runs to dozens.
+  return out.length >= 5 ? out : [];
+}
+
+function dedupePhotos(urls) {
+  const seen = new Map();
+  for (const raw of urls) {
+    if (!raw) continue;
+    const u = String(raw).replace(/&amp;/g, '&').replace(/thumb_/g, '');
+    const file = u.split('/').pop().split('?')[0];
+    if (!file || !/\.(jpe?g|png)$/i.test(file)) continue;
+    if (!seen.has(file)) seen.set(file, u);
+  }
+  return [...seen.values()];
+}
+
+// Parse one VDP page into the enrichment columns. Returns null when the
+// page yielded nothing useful (bot stub, sold-vehicle redirect, ...),
+// so the caller leaves enriched_at unset and the vehicle is retried.
+function parseVDP(html, vehicle) {
+  const out = {
+    photos: null, exterior_color: null, interior_color: null,
+    engine: null, transmission: null, drivetrain: null,
+    body_style: null, mpg_city: null, mpg_hwy: null, features: null
+  };
+  const ld = findVehicleObject(html, vehicle.vin);
+  const ldPhotos = [];
+  if (ld) {
+    const imgs = Array.isArray(ld.image) ? ld.image : (ld.image ? [ld.image] : []);
+    for (const im of imgs) {
+      const u = typeof im === 'string' ? im : (im && im.url);
+      if (u) ldPhotos.push(u);
+    }
+    out.exterior_color = ldString(ld.color);
+    out.interior_color = ldString(ld.vehicleInteriorColor) || ldString(ld.interiorColor);
+    const eng = ld.vehicleEngine;
+    if (typeof eng === 'string') out.engine = decodeEntities(eng).trim() || null;
+    else if (eng && typeof eng === 'object') {
+      out.engine = [eng.engineDisplacement, eng.name || eng.engineType].filter(Boolean).join(' ').trim() || null;
+      if (out.engine) out.engine = decodeEntities(out.engine);
+    }
+    out.transmission = ldString(ld.vehicleTransmission);
+    const dwc = ld.driveWheelConfiguration;
+    if (typeof dwc === 'string') {
+      const tail = dwc.split('/').pop().replace(/Configuration$/, '');
+      out.drivetrain = ({ FourWheelDrive: '4WD', AllWheelDrive: 'AWD', FrontWheelDrive: 'FWD', RearWheelDrive: 'RWD' })[tail] || decodeEntities(dwc).trim() || null;
+    } else {
+      out.drivetrain = ldString(dwc);
+    }
+    const body = ldString(ld.bodyType) || (typeof ld.category === 'string' && !ld.category.includes('/') ? ldString(ld.category) : null);
+    out.body_style = body;
+    if (ld.fuelEfficiency) {
+      const pair = parseMpgPair(ld.fuelEfficiency) || (() => {
+        const c = String(ld.fuelEfficiency).match(/(\d{1,3})\s*(?:mpg\s*)?city/i);
+        const h = String(ld.fuelEfficiency).match(/(\d{1,3})\s*(?:mpg\s*)?(?:highway|hwy)/i);
+        return (c || h) ? { city: c ? Number(c[1]) : null, hwy: h ? Number(h[1]) : null } : null;
+      })();
+      if (pair) { out.mpg_city = pair.city; out.mpg_hwy = pair.hwy; }
+    }
+    if (Array.isArray(ld.additionalProperty)) {
+      for (const p of ld.additionalProperty) {
+        if (!p || typeof p !== 'object') continue;
+        const name = String(p.name || '').toLowerCase();
+        const value = p.value != null ? String(p.value).trim() : '';
+        if (!value) continue;
+        if (!out.exterior_color && /exterior/.test(name)) out.exterior_color = decodeEntities(value);
+        else if (!out.interior_color && /interior/.test(name)) out.interior_color = decodeEntities(value);
+        else if (!out.engine && /engine/.test(name)) out.engine = decodeEntities(value);
+        else if (!out.transmission && /transmission/.test(name)) out.transmission = decodeEntities(value);
+        else if (!out.drivetrain && /drivetrain|drive type/.test(name)) out.drivetrain = decodeEntities(value);
+        else if (!out.body_style && /body/.test(name)) out.body_style = decodeEntities(value);
+        else if (/fuel|mpg/.test(name)) {
+          const pair = parseMpgPair(value);
+          if (pair) { if (out.mpg_city == null) out.mpg_city = pair.city; if (out.mpg_hwy == null) out.mpg_hwy = pair.hwy; }
+          else if (/city/.test(name) && out.mpg_city == null && /^\d{1,3}$/.test(value)) out.mpg_city = Number(value);
+          else if (/highway|hwy/.test(name) && out.mpg_hwy == null && /^\d{1,3}$/.test(value)) out.mpg_hwy = Number(value);
+        }
+      }
+    }
+  }
+  // HTML overview fallbacks for anything the JSON-LD did not carry.
+  if (!out.exterior_color) out.exterior_color = overviewValue(html, 'Exterior Color');
+  if (!out.interior_color) out.interior_color = overviewValue(html, 'Interior Color');
+  if (!out.transmission) out.transmission = overviewValue(html, 'Transmission');
+  if (!out.drivetrain) out.drivetrain = overviewValue(html, 'Drivetrain');
+  if (!out.engine) out.engine = overviewValue(html, 'Engine');
+  if (!out.body_style) out.body_style = overviewValue(html, 'Body Style');
+  if (out.mpg_city == null || out.mpg_hwy == null) {
+    const pair = parseMpgPair(overviewValue(html, 'Fuel Economy'));
+    if (pair) {
+      if (out.mpg_city == null) out.mpg_city = pair.city;
+      if (out.mpg_hwy == null) out.mpg_hwy = pair.hwy;
+    }
+  }
+  const features = extractFeatures(html);
+  if (features.length) {
+    out.features = features;
+    if (out.mpg_city == null || out.mpg_hwy == null) {
+      for (const f of features) {
+        const c = f.match(/Fuel Consumption:\s*City:\s*(\d{1,3})/i);
+        const h = f.match(/Fuel Consumption:\s*Highway:\s*(\d{1,3})/i);
+        if (c && out.mpg_city == null) out.mpg_city = Number(c[1]);
+        if (h && out.mpg_hwy == null) out.mpg_hwy = Number(h[1]);
+      }
+    }
+  }
+  const htmlPhotos = [...html.matchAll(/https?:\/\/pictures\.dealer\.com\/[^\s"'<>\\]+/gi)].map(m => m[0]);
+  out.photos = dedupePhotos([vehicle.photo_url, ...ldPhotos, ...htmlPhotos]).slice(0, 40);
+  const specCount = ['exterior_color', 'interior_color', 'engine', 'transmission', 'drivetrain', 'body_style'].filter(k => out[k]).length;
+  if (out.photos.length <= 1 && specCount === 0 && !out.features) return null;
+  if (!out.photos.length) out.photos = null;
+  return out;
+}
+
+async function fetchVDP(url) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch(url, { headers: BROWSER_HEADERS });
+      if (!res.ok) continue;
+      const html = await res.text();
+      // The Akamai bot stub is a few hundred bytes; a real VDP is large
+      // and always carries dealer photo URLs or JSON-LD.
+      if (html.length > 8000 && (html.includes('pictures.dealer.com') || html.includes('ld+json'))) return html;
+    } catch (e) { /* retry once, then give up on this vehicle */ }
+  }
+  return null;
+}
+
+async function supabaseSelect(env, query) {
+  const key = (env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  const base = (env.SUPABASE_URL || '').trim();
+  const res = await fetch(`${base}/rest/v1/vehicles?${query}`, {
+    headers: { apikey: key, Authorization: `Bearer ${key}` }
+  });
+  if (!res.ok) throw new Error(`Supabase select failed ${res.status}: ${(await res.text()).slice(0, 300)}`);
+  return res.json();
+}
+
+async function enrichPart(env, part) {
+  const budget = ENRICH_BUDGET[part] || 10;
+  const slice = ENRICH_SLICES[part];
+  if (!slice) return { attempted: 0, enriched: 0, note: `unknown part ${part}` };
+  const enc = s => encodeURIComponent(s).replace(/%3A/g, ':');
+  const sliceQ = slice.split('&').map(kv => { const i = kv.indexOf('='); return `${kv.slice(0, i)}=${enc(kv.slice(i + 1))}`; }).join('&');
+  const cols = 'select=vin,vehicle_url,photo_url';
+  const fresh = await supabaseSelect(env, `${cols}&is_active=eq.true&enriched_at=is.null&${sliceQ}&order=first_seen_at.desc.nullslast,id.desc&limit=${budget}`);
+  let candidates = Array.isArray(fresh) ? fresh : [];
+  if (candidates.length < budget) {
+    const cutoff = new Date(Date.now() - 48 * 3600 * 1000).toISOString();
+    const stale = await supabaseSelect(env, `${cols}&is_active=eq.true&enriched_at=lt.${enc(cutoff)}&${sliceQ}&order=enriched_at.asc&limit=${budget - candidates.length}`);
+    if (Array.isArray(stale)) candidates = candidates.concat(stale);
+  }
+  const rows = [];
+  let attempted = 0;
+  for (const cand of candidates) {
+    if (!cand.vehicle_url) continue;
+    attempted++;
+    const html = await fetchVDP(cand.vehicle_url);
+    if (!html) continue;
+    const parsed = parseVDP(html, cand);
+    if (!parsed) continue;
+    rows.push({ vin: cand.vin, ...parsed, enriched_at: new Date().toISOString() });
+  }
+  if (rows.length) await supabaseUpsert(env, rows);
+  return { attempted, enriched: rows.length };
+}
+
 async function deactivateStale(env) {
   // Anything active but not refreshed by an upsert in 13 hours is gone
   // (sold/removed). Imports run every 6 hours, so a live vehicle is
@@ -235,7 +540,7 @@ async function deactivateStale(env) {
   return rows.length;
 }
 
-async function runImport(env, subset) {
+async function runImport(env, subset, partName) {
   const all = [];
   const perSource = {};
   const errors = {};
@@ -257,7 +562,19 @@ async function runImport(env, subset) {
   const unknownSellers = [...new Set(vehicles.filter(v => v.seller_id && !SELLER_STORES[v.seller_id]).map(v => v.seller_id))];
   for (const v of vehicles) delete v.seller_id;
   await supabaseUpsert(env, vehicles);
-  return { imported: vehicles.length, perSource, errors, unknownSellers };
+  // Enrichment rides along on part runs only (a full manual import is
+  // already at the subrequest ceiling). Strictly best-effort: any
+  // failure — including the enrichment columns not existing yet — is
+  // reported in the result and never fails the import.
+  let enrich = null;
+  if (partName && ENRICH_SLICES[partName]) {
+    try {
+      enrich = await enrichPart(env, partName);
+    } catch (e) {
+      enrich = { error: String(e && e.message || e) };
+    }
+  }
+  return { imported: vehicles.length, perSource, errors, unknownSellers, enrich };
 }
 
 // Free-plan Workers allow 50 subrequests per invocation, so the import
@@ -286,7 +603,7 @@ export default {
     if (part === 'deactivate') {
       ctx.waitUntil(deactivateStale(env).then(n => console.log('Deactivated stale', n)));
     } else if (part) {
-      ctx.waitUntil(runImport(env, PARTS[part]).then(r => console.log('Import complete', part, JSON.stringify(r))));
+      ctx.waitUntil(runImport(env, PARTS[part], part).then(r => console.log('Import complete', part, JSON.stringify(r))));
     }
   },
   async fetch(request, env) {
@@ -322,18 +639,47 @@ export default {
           const n = await deactivateStale(env);
           return Response.json({ deactivated: n });
         }
-        const result = await runImport(env, part ? PARTS[part] : undefined);
+        const result = await runImport(env, part ? PARTS[part] : undefined, part || null);
         return Response.json(result);
       } catch (e) {
         return Response.json({ error: String(e && e.message || e) }, { status: 500 });
       }
     }
-    if (request.method === 'POST' && url.pathname === '/push') {
+    if (request.method === 'POST' && url.pathname === '/enrich') {
       if (!authorized(request, env)) return new Response('unauthorized', { status: 401 });
+      const part = url.searchParams.get('part');
+      if (!part || !ENRICH_SLICES[part]) {
+        return Response.json({ error: `part required, one of: ${Object.keys(ENRICH_SLICES).join(', ')}` }, { status: 400 });
+      }
+      try {
+        return Response.json({ part, ...(await enrichPart(env, part)) });
+      } catch (e) {
+        return Response.json({ error: String(e && e.message || e) }, { status: 500 });
+      }
+    }
+    // /push is called cross-origin from a dealer-site page in a real
+    // browser (the Akamai workaround: inventory is collected through
+    // the browser and pushed here), so it needs CORS. The
+    // x-import-secret check below remains the actual gate — CORS only
+    // lets the browser make the call, it does not authorize anything.
+    if (request.method === 'OPTIONS' && url.pathname === '/push') {
+      return new Response(null, {
+        status: 204,
+        headers: {
+          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Allow-Methods': 'POST, OPTIONS',
+          'Access-Control-Allow-Headers': 'x-import-secret, content-type',
+          'Access-Control-Max-Age': '86400'
+        }
+      });
+    }
+    if (request.method === 'POST' && url.pathname === '/push') {
+      const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'x-import-secret, content-type' };
+      if (!authorized(request, env)) return new Response('unauthorized', { status: 401, headers: cors });
       const vehicles = await request.json();
-      if (!Array.isArray(vehicles) || !vehicles.length) return new Response('expected a non-empty JSON array', { status: 400 });
+      if (!Array.isArray(vehicles) || !vehicles.length) return new Response('expected a non-empty JSON array', { status: 400, headers: cors });
       await supabaseUpsert(env, vehicles.map(v => ({ is_active: true, ...v, store: v.store || storeFor(v) })));
-      return Response.json({ pushed: vehicles.length });
+      return Response.json({ pushed: vehicles.length }, { headers: cors });
     }
     return new Response('not found', { status: 404 });
   }
