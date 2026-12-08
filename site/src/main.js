@@ -6,9 +6,14 @@ const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
 const supabase = createClient(supabaseUrl, supabaseAnonKey);
 
 const app = document.querySelector('#app');
-const phone = '479-409-7545';
-const smsHref = `sms:${phone.replace(/[^0-9]/g, '')}`;
-const telHref = `tel:${phone.replace(/[^0-9]/g, '')}`;
+const PHONE = '479-409-7545';
+const PHONE_DIGITS = '4794097545';
+const smsHref = `sms:${PHONE_DIGITS}`;
+const telHref = `tel:${PHONE_DIGITS}`;
+
+// HERO PHOTO — placeholder. Jeremy will supply a real photo of himself;
+// swap this one URL when it arrives.
+const HERO_PHOTO = 'https://pictures.dealer.com/s/springdalefordfd/1506/9ff5307603e93fb3023048f1f7039d39x.jpg';
 
 const STORES = [
   'Springdale Ford',
@@ -17,35 +22,37 @@ const STORES = [
   'Lewis Automotive Farmington'
 ];
 
-const state = {
-  vehicles: [],
-  filtered: [],
-  filters: { q: '', condition: 'all', maxPrice: '', body: 'all', store: 'all' }
-};
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
 
 function money(value) {
   if (!value || Number(value) <= 0) return 'Call for price';
   return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(value);
 }
 
-function miles(value) {
+function milesFmt(value) {
   if (!value && value !== 0) return '';
   return `${Number(value).toLocaleString()} miles`;
 }
 
+/* ------------------------------------------------------------ body style */
 // The live vehicles table has no body_style column, so derive a coarse
 // body style from the model name. Returns 'truck' | 'suv' | 'car' | null.
 const TRUCK_MODELS = ['f-150', 'f-250', 'f-350', 'f-450', 'super duty', 'ranger', 'maverick', 'silverado', 'sierra', 'colorado', 'canyon', 'tacoma', 'tundra', 'frontier', 'titan', 'gladiator', 'ram 1500', 'ram 2500', 'ram 3500', 'ridgeline'];
 const SUV_MODELS = ['bronco', 'explorer', 'expedition', 'escape', 'edge', 'ecosport', 'mach-e', 'wrangler', 'grand cherokee', 'cherokee', 'compass', 'renegade', 'wagoneer', 'durango', 'equinox', 'traverse', 'tahoe', 'suburban', 'trailblazer', 'blazer', 'acadia', 'terrain', 'yukon', 'envision', 'encore', 'enclave', 'aviator', 'nautilus', 'corsair', 'navigator', 'xt4', 'xt5', 'xt6', 'escalade', 'pilot', 'passport', 'cr-v', 'hr-v', 'rav4', 'highlander', '4runner', 'sequoia', 'pathfinder', 'armada', 'rogue', 'murano', 'kicks', 'santa fe', 'tucson', 'palisade', 'kona', 'sorento', 'telluride', 'sportage', 'seltos', 'outback', 'forester', 'ascent', 'crosstrek', 'atlas', 'tiguan', 'taos', 'cx-5', 'cx-50', 'cx-90'];
 
 function bodyStyle(vehicle) {
-  const model = (vehicle.model || '').toLowerCase();
-  const title = (vehicle.title || '').toLowerCase();
-  const hay = `${model} ${title}`;
+  const hay = `${(vehicle.model || '').toLowerCase()} ${(vehicle.title || '').toLowerCase()}`;
   if (TRUCK_MODELS.some(m => hay.includes(m))) return 'truck';
   if (SUV_MODELS.some(m => hay.includes(m))) return 'suv';
-  if (model) return 'car';
+  if (vehicle.model) return 'car';
   return null;
+}
+
+function isSuperDuty(vehicle) {
+  const hay = `${(vehicle.title || '').toLowerCase()} ${(vehicle.model || '').toLowerCase()}`;
+  return hay.includes('super duty') || /f-250|f-350|f-450/.test(hay);
 }
 
 function guarantee(vehicle) {
@@ -58,134 +65,335 @@ function guarantee(vehicle) {
   return 'Ask me about available coverage options.';
 }
 
+/* ---------------------------------------------------------------- header */
+function headerHTML() {
+  return `
+  <header class="site-header">
+    <a class="logo-link" href="#/" aria-label="NWA Car Guy — home"><img src="/logo.svg" alt="NWA Car Guy logo" /></a>
+    <div class="header-actions">
+      <nav class="header-nav">
+        <a href="#/">Inventory</a>
+        <a href="#/trade">What's my trade worth?</a>
+        <a href="${smsHref}">Text Jeremy</a>
+      </nav>
+      <a class="call-btn" href="${telHref}">${PHONE}</a>
+    </div>
+  </header>`;
+}
+
+function footerHTML() {
+  return `
+  <footer class="site-footer">
+    <div class="big">One guy. Every truck. No runaround.</div>
+    <div>Jeremy Phillips &bull; Springdale, Arkansas &bull; Call / Text ${PHONE}</div>
+    <p class="fine">Pricing, availability, equipment, and mileage should be verified before purchase. Inventory is shared across Lewis Automotive Group stores. This site is operated by Jeremy Phillips as an inventory and lead tool.</p>
+  </footer>`;
+}
+
+/* ------------------------------------------------------------------ home */
+const inv = {
+  vehicles: [],
+  filtered: [],
+  loaded: false,
+  loading: null,
+  chip: 'all',
+  filters: { q: '', condition: 'all', maxPrice: '', body: 'all', store: 'all', superDuty: false }
+};
+
+function loadVehicles() {
+  if (inv.loading) return inv.loading;
+  inv.loading = (async () => {
+    const pageSize = 1000;
+    let from = 0;
+    const all = [];
+    for (;;) {
+      const { data, error } = await supabase
+        .from('vehicles')
+        .select('*')
+        .eq('is_active', true)
+        .order('price', { ascending: true })
+        .range(from, from + pageSize - 1);
+      if (error) throw error;
+      all.push(...(data || []));
+      if (!data || data.length < pageSize) break;
+      from += pageSize;
+    }
+    inv.vehicles = all;
+    inv.loaded = true;
+    applyFilters();
+  })();
+  return inv.loading;
+}
+
+function applyChip(chip) {
+  inv.chip = chip;
+  const f = inv.filters;
+  f.condition = 'all'; f.body = 'all'; f.maxPrice = ''; f.superDuty = false;
+  if (chip === 'new') f.condition = 'new';
+  if (chip === 'used') f.condition = 'used';
+  if (chip === 'truck') f.body = 'truck';
+  if (chip === 'suv') f.body = 'suv';
+  if (chip === 'under30') f.maxPrice = '30000';
+  if (chip === 'superduty') f.superDuty = true;
+  const cond = document.querySelector('#f-condition');
+  const body = document.querySelector('#f-body');
+  const maxp = document.querySelector('#f-maxprice');
+  if (cond) cond.value = f.condition;
+  if (body) body.value = f.body;
+  if (maxp) maxp.value = f.maxPrice;
+  document.querySelectorAll('.chip').forEach(c => c.classList.toggle('active', c.dataset.chip === chip));
+  applyFilters();
+}
+
 function applyFilters() {
-  const { q, condition, maxPrice, body, store } = state.filters;
+  const { q, condition, maxPrice, body, store, superDuty } = inv.filters;
   const query = q.trim().toLowerCase();
-  state.filtered = state.vehicles.filter(v => {
+  inv.filtered = inv.vehicles.filter(v => {
     const text = `${v.year || ''} ${v.make || ''} ${v.model || ''} ${v.trim || ''} ${v.stock_number || ''}`.toLowerCase();
     const priceOk = !maxPrice || (Number(v.price || 0) > 0 && Number(v.price) <= Number(maxPrice));
     const conditionOk = condition === 'all' || (v.condition || '').toLowerCase() === condition;
     const bodyOk = body === 'all' || bodyStyle(v) === body;
     const storeOk = store === 'all' || (v.store || '') === store;
-    return (!query || text.includes(query)) && priceOk && conditionOk && bodyOk && storeOk;
+    const sdOk = !superDuty || isSuperDuty(v);
+    return (!query || text.includes(query)) && priceOk && conditionOk && bodyOk && storeOk && sdOk;
   });
   renderInventory();
 }
 
-async function loadVehicles() {
-  // Page through the whole table (group inventory is ~1,000 vehicles).
-  const pageSize = 1000;
-  let from = 0;
-  const all = [];
-  for (;;) {
-    const { data, error } = await supabase
-      .from('vehicles')
-      .select('*')
-      .eq('is_active', true)
-      .order('price', { ascending: true })
-      .range(from, from + pageSize - 1);
-    if (error) {
-      app.innerHTML = `<main class="wrap"><h1>Inventory unavailable</h1><p>${error.message}</p></main>`;
-      return;
-    }
-    all.push(...(data || []));
-    if (!data || data.length < pageSize) break;
-    from += pageSize;
-  }
-  state.vehicles = all;
-  state.filtered = state.vehicles;
-  render();
-}
-
-function render() {
-  const storeOptions = STORES.map(s => `<option value="${s}">${s}</option>`).join('');
-  app.innerHTML = `
-    <header class="hero">
-      <nav class="nav wrap"><strong>NWA Car Guy</strong><span class="nav-links"><a href="#inventory">Inventory</a><a href="#trade">What's my trade worth?</a><a href="${smsHref}">Text Jeremy</a></span></nav>
-      <section class="wrap hero-inner">
-        <p class="eyebrow">Lewis Automotive Group • Northwest Arkansas</p>
-        <h1>Every vehicle in the group. One guy to call.</h1>
-        <p>Browse new and used inventory from Springdale Ford, Lewis Ford Fayetteville, Lewis Chrysler Dodge Jeep Ram, and Lewis Automotive Farmington. See something you like, text me and I will pull it up front. Trades accepted. Financing available.</p>
-        <a class="button" href="#inventory">View Inventory</a>
-        <a class="button secondary" href="${telHref}">Call/Text ${phone}</a>
-      </section>
-    </header>
-    <main class="wrap" id="inventory">
-      <section class="filters">
-        <input id="q" placeholder="Search F-150, Bronco, stock #..." />
-        <select id="condition"><option value="all">New & Used</option><option value="new">New</option><option value="used">Used</option></select>
-        <select id="body"><option value="all">All body styles</option><option value="truck">Trucks</option><option value="suv">SUVs</option><option value="car">Cars</option></select>
-        <select id="store"><option value="all">All stores</option>${storeOptions}</select>
-        <input id="maxPrice" type="number" placeholder="Max price" />
-      </section>
-      <div class="count"></div>
-      <section class="grid"></section>
-    </main>
-    <section class="wrap trade" id="trade">
-      <h2>What's my trade worth?</h2>
-      <p class="trade-sub">No computer-generated range. A real manager appraises every trade, and I'll text you an actual number we can write a check for. I'll buy yours even if you don't buy mine.</p>
-      <form id="trade-form" class="trade-form">
-        <input name="year" inputmode="numeric" placeholder="Year" required />
-        <input name="make" placeholder="Make" required />
-        <input name="model" placeholder="Model" required />
-        <input name="mileage" inputmode="numeric" placeholder="Mileage" required />
-        <select name="condition" required>
-          <option value="">Condition</option>
-          <option>Excellent</option>
-          <option>Good</option>
-          <option>Fair</option>
-        </select>
-        <select name="accidents" required>
-          <option value="">Any accidents?</option>
-          <option>No</option>
-          <option>Yes</option>
-        </select>
-        <input name="name" placeholder="Your name" required />
-        <input name="phone" type="tel" placeholder="Your phone number" required />
-        <input name="email" type="email" placeholder="Your email (optional)" />
-        <select name="intent" required>
-          <option value="">Buying or selling?</option>
-          <option>Trading toward another truck</option>
-          <option>Just selling mine</option>
-        </select>
-        <label class="consent"><input type="checkbox" name="text_consent" required /> Text me about my trade.</label>
-        <button class="button" type="submit">Get my trade value</button>
-        <p class="trade-msg" id="trade-msg" role="status"></p>
-      </form>
-    </section>
-    <footer class="wrap footer">Pricing, availability, equipment, and mileage should be verified before purchase. Inventory is shared across Lewis Automotive Group stores. This site is operated by Jeremy Phillips as an inventory and lead tool.</footer>
-  `;
-  document.querySelector('#trade-form').addEventListener('submit', submitTrade);
-  document.querySelector('#q').addEventListener('input', e => { state.filters.q = e.target.value; applyFilters(); });
-  document.querySelector('#condition').addEventListener('change', e => { state.filters.condition = e.target.value; applyFilters(); });
-  document.querySelector('#body').addEventListener('change', e => { state.filters.body = e.target.value; applyFilters(); });
-  document.querySelector('#store').addEventListener('change', e => { state.filters.store = e.target.value; applyFilters(); });
-  document.querySelector('#maxPrice').addEventListener('input', e => { state.filters.maxPrice = e.target.value; applyFilters(); });
-  renderInventory();
+function cardNoun(v) {
+  if (bodyStyle(v) === 'truck') return 'truck';
+  const model = (v.model || '').toLowerCase();
+  if (model.includes('bronco')) return 'Bronco';
+  if ((v.make || '').toLowerCase() === 'jeep') return 'Jeep';
+  return 'vehicle';
 }
 
 function renderInventory() {
   const grid = document.querySelector('.grid');
-  const count = document.querySelector('.count');
+  const count = document.querySelector('.count-line');
   if (!grid) return;
-  count.textContent = `${state.filtered.length} vehicles found`;
-  grid.innerHTML = state.filtered.map(v => `
+  const filtering = inv.chip !== 'all' || inv.filters.q || inv.filters.store !== 'all';
+  count.textContent = inv.loaded
+    ? (filtering || inv.filtered.length !== inv.vehicles.length
+        ? `${inv.filtered.length} of ${inv.vehicles.length} vehicles match`
+        : `${inv.vehicles.length} vehicles on the ground across Lewis Automotive Group`)
+    : 'Loading inventory...';
+  grid.innerHTML = inv.filtered.map(v => {
+    const title = `${v.year || ''} ${v.make || ''} ${v.model || ''} ${v.trim || ''}`.trim();
+    const metaBits = [
+      (v.condition || '').toUpperCase(),
+      v.mileage ? milesFmt(v.mileage) : '',
+      v.stock_number ? `Stock #${v.stock_number}` : '',
+      v.store || ''
+    ].filter(Boolean).join(' &bull; ');
+    const smsBody = encodeURIComponent(`Hi Jeremy, can you send me details on the ${title}${v.stock_number ? `, stock ${v.stock_number}` : ''}?`);
+    return `
     <article class="card">
-      <img src="${v.photo_url || '/placeholder.svg'}" alt="${v.year || ''} ${v.make || ''} ${v.model || ''}" loading="lazy" />
-      <div class="card-body">
-        <p class="tag">${v.condition || 'Inventory'} ${v.stock_number ? `• Stock ${v.stock_number}` : ''}</p>
-        <h2>${v.year || ''} ${v.make || ''} ${v.model || ''} ${v.trim || ''}</h2>
-        <p class="price">${money(v.price)}</p>
-        <p>${miles(v.mileage)} ${v.drivetrain ? `• ${v.drivetrain}` : ''}</p>
-        ${v.store ? `<p class="store">At ${v.store}</p>` : ''}
+      <img src="${esc(v.photo_url || '/placeholder.svg')}" alt="${esc(title)}" loading="lazy" />
+      <div class="body">
+        <h3>${esc(title)}</h3>
+        <div class="meta">${metaBits}</div>
+        <div class="price">${money(v.price)}</div>
         <p class="guarantee">${guarantee(v)}</p>
-        <div class="actions">
-          <a class="button small" href="${smsHref}?body=${encodeURIComponent(`Can you send me details on stock ${v.stock_number || ''} ${v.year || ''} ${v.make || ''} ${v.model || ''}?`)}">Text Jeremy</a>
-          ${v.vehicle_url ? `<a class="button secondary small" target="_blank" rel="noopener" href="${v.vehicle_url}">View Details</a>` : ''}
-        </div>
+        <a class="text-btn" href="${smsHref}?body=${smsBody}">Text Jeremy about this ${cardNoun(v)}</a>
+        ${v.vehicle_url ? `<a class="details-link" target="_blank" rel="noopener" href="${esc(v.vehicle_url)}">See full details</a>` : ''}
       </div>
-    </article>
-  `).join('') || '<p>No vehicles match those filters.</p>';
+    </article>`;
+  }).join('') || '<p class="empty">No vehicles match those filters. Try clearing the search, or text me what you are after and I will hunt it down.</p>';
+}
+
+function renderHome() {
+  const storeOptions = STORES.map(s => `<option value="${esc(s)}">${esc(s)}</option>`).join('');
+  app.innerHTML = `
+  ${headerHTML()}
+  <section class="hero">
+    <img class="me" src="${HERO_PHOTO}" alt="Ford F-150 Platinum at Springdale Ford" />
+    <div>
+      <h1>I'm Jeremy. I sell Fords in Springdale — and I've got <b id="hero-count">hundreds of vehicles</b> behind me.</h1>
+      <p>I'm a salesperson at Springdale Ford — and I can shop the inventory of every Lewis Automotive store for you, all on one site, with my number on every vehicle. No call center, no lead form that vanishes into a system. You get me.</p>
+      <div class="cta-row">
+        <a class="text" href="${smsHref}">Text me: ${PHONE}</a>
+        <a class="browse" href="#inventory" id="browse-btn">Browse inventory</a>
+      </div>
+      <div class="sig">Jeremy Phillips &bull; Springdale Ford &bull; Northwest Arkansas</div>
+    </div>
+  </section>
+
+  <div class="search-zone">
+    <div class="search-box">
+      <input id="q" type="text" placeholder="What are you looking for? &quot;F-150&quot;, &quot;Bronco&quot;, stock #..." value="${esc(inv.filters.q)}" />
+      <button id="q-btn" type="button">Search</button>
+    </div>
+    <div class="chips" role="group" aria-label="Quick filters">
+      <button class="chip${inv.chip === 'all' ? ' active' : ''}" data-chip="all" type="button">All</button>
+      <button class="chip${inv.chip === 'new' ? ' active' : ''}" data-chip="new" type="button">New</button>
+      <button class="chip${inv.chip === 'used' ? ' active' : ''}" data-chip="used" type="button">Used</button>
+      <button class="chip${inv.chip === 'truck' ? ' active' : ''}" data-chip="truck" type="button">Trucks</button>
+      <button class="chip${inv.chip === 'suv' ? ' active' : ''}" data-chip="suv" type="button">SUVs</button>
+      <button class="chip${inv.chip === 'under30' ? ' active' : ''}" data-chip="under30" type="button">Under $30K</button>
+      <button class="chip${inv.chip === 'superduty' ? ' active' : ''}" data-chip="superduty" type="button">Super Duty</button>
+    </div>
+    <div class="more-filters">
+      <select id="f-condition" aria-label="New or used">
+        <option value="all">New &amp; Used</option>
+        <option value="new">New</option>
+        <option value="used">Used</option>
+      </select>
+      <select id="f-body" aria-label="Body style">
+        <option value="all">All body styles</option>
+        <option value="truck">Trucks</option>
+        <option value="suv">SUVs</option>
+        <option value="car">Cars</option>
+      </select>
+      <select id="f-store" aria-label="Store">
+        <option value="all">All stores</option>
+        ${storeOptions}
+      </select>
+      <input id="f-maxprice" type="number" inputmode="numeric" placeholder="Max price" aria-label="Maximum price" />
+    </div>
+  </div>
+
+  <div class="strip">
+    <div class="benefit"><b>Straight answers, in writing</b><span>The price on the site is the price — and the numbers go in writing before you ever come in. If a vehicle isn't right for you, I'll tell you that too.</span></div>
+    <div class="benefit"><b>Free powertrain warranty</b><span>Eligible new vehicles include a 10-year / 120,000-mile powertrain warranty at no charge. Used coverage runs by age and mileage — I'll show you exactly what's included on yours, in writing.</span></div>
+    <div class="benefit"><b>Truck tips, free</b><span>I post one thing your truck does that you don't know, every week. That's the whole sales pitch.</span></div>
+  </div>
+
+  <h2 class="section" id="inventory">A few from the lot right now</h2>
+  <div class="count-line">Loading inventory...</div>
+  <section class="grid"></section>
+
+  <div class="trade-cta">
+    <div class="band">
+      <div>
+        <h2>What's my trade worth?</h2>
+        <p>No computer-generated range. A real manager appraises every trade, and I'll text you an actual number we can write a check for. I'll buy yours even if you don't buy mine.</p>
+      </div>
+      <a class="btn-amber" href="#/trade">Get my trade value</a>
+    </div>
+  </div>
+
+  <section class="tips">
+    <h2>The same guy from the videos</h2>
+    <p class="lede">One thing your truck does that you don't know — posted every week. This is how I work, before we ever talk price.</p>
+    <div class="tips-grid">
+      <div class="tip-card"><div class="stat">55K views</div><h3>Lost your door code?</h3><p>New Fords don't come with the factory code card anymore. Your truck will show you the code itself — here's how.</p></div>
+      <div class="tip-card"><div class="stat">59K views</div><h3>Your key fob rolls the windows down</h3><p>Hold one button on the fob and every window drops — most owners have owned their truck for years and never knew.</p></div>
+      <div class="tip-card"><div class="stat">2 min fix</div><h3>Frozen screen? Reboot SYNC</h3><p>When the touchscreen locks up, hold Power and Seek Right for ten seconds. No dealer visit, nothing gets deleted.</p></div>
+    </div>
+  </section>
+  ${footerHTML()}`;
+
+  const q = document.querySelector('#q');
+  q.addEventListener('input', e => { inv.filters.q = e.target.value; applyFilters(); });
+  document.querySelector('#q-btn').addEventListener('click', () => {
+    document.querySelector('#inventory').scrollIntoView({ behavior: 'smooth' });
+  });
+  document.querySelector('#browse-btn').addEventListener('click', e => {
+    e.preventDefault();
+    document.querySelector('#inventory').scrollIntoView({ behavior: 'smooth' });
+  });
+  document.querySelectorAll('.chip').forEach(c => c.addEventListener('click', () => applyChip(c.dataset.chip)));
+  const cond = document.querySelector('#f-condition');
+  const body = document.querySelector('#f-body');
+  const store = document.querySelector('#f-store');
+  const maxp = document.querySelector('#f-maxprice');
+  cond.value = inv.filters.condition;
+  body.value = inv.filters.body;
+  store.value = inv.filters.store;
+  maxp.value = inv.filters.maxPrice;
+  cond.addEventListener('change', e => { inv.filters.condition = e.target.value; inv.chip = 'custom'; markChipsCustom(); applyFilters(); });
+  body.addEventListener('change', e => { inv.filters.body = e.target.value; inv.chip = 'custom'; markChipsCustom(); applyFilters(); });
+  store.addEventListener('change', e => { inv.filters.store = e.target.value; applyFilters(); });
+  maxp.addEventListener('input', e => { inv.filters.maxPrice = e.target.value; inv.chip = 'custom'; markChipsCustom(); applyFilters(); });
+
+  loadVehicles()
+    .then(() => {
+      const n = inv.vehicles.length;
+      const hc = document.querySelector('#hero-count');
+      if (hc) hc.textContent = `${n} vehicles`;
+      const bb = document.querySelector('#browse-btn');
+      if (bb) bb.textContent = `Browse the ${n}`;
+    })
+    .catch(err => {
+      const count = document.querySelector('.count-line');
+      if (count) count.textContent = `Inventory is unavailable right now (${esc(err.message)}). Call or text me at ${PHONE} and I will look it up for you.`;
+    });
+}
+
+function markChipsCustom() {
+  document.querySelectorAll('.chip').forEach(c => c.classList.remove('active'));
+}
+
+/* ----------------------------------------------------------------- trade */
+// Timing promise, from the copy pack: a real manager appraises every
+// trade — no appraisals on Sundays or after 6 PM (America/Chicago).
+function timingPromise(now = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Chicago', weekday: 'short', hour: 'numeric', hour12: false
+  }).formatToParts(now);
+  const weekday = parts.find(p => p.type === 'weekday').value; // Sun, Mon, ...
+  const hour = Number(parts.find(p => p.type === 'hour').value) % 24;
+  if (weekday === 'Sun') return 'first thing Monday morning';
+  if (hour >= 18) {
+    // After 6 PM. Saturday evening rolls to Monday — the desk is closed Sunday.
+    return weekday === 'Sat' ? 'first thing Monday morning' : 'first thing tomorrow morning';
+  }
+  return 'by the end of today';
+}
+
+function renderTrade() {
+  const promise = timingPromise();
+  app.innerHTML = `
+  ${headerHTML()}
+  <section class="page-head">
+    <h1>What's my trade worth?</h1>
+    <p>No computer-generated range. A real manager appraises every trade, and I'll text you an actual number we can write a check for.</p>
+    <p>I'll buy yours even if you don't buy mine.</p>
+    <div class="timing-callout">Send this now and I'll text your number <strong>${promise}</strong>. A real manager appraises every trade — no appraisals on Sundays or after 6 PM, which is exactly why the number I send you is one we can write a check for.</div>
+  </section>
+  <form id="trade-form" class="trade-form">
+    <label class="field"><span>Year</span><input name="year" inputmode="numeric" placeholder="2019" required /></label>
+    <label class="field"><span>Make</span><input name="make" placeholder="Ford" required /></label>
+    <label class="field"><span>Model</span><input name="model" placeholder="F-150" required /></label>
+    <label class="field"><span>Mileage</span><input name="mileage" inputmode="numeric" placeholder="85,000" required /></label>
+    <label class="field"><span>Condition</span>
+      <select name="condition" required>
+        <option value="">Pick one</option>
+        <option>Excellent</option>
+        <option>Good</option>
+        <option>Fair</option>
+      </select>
+    </label>
+    <label class="field"><span>Any accidents?</span>
+      <select name="accidents" required>
+        <option value="">Pick one</option>
+        <option>No</option>
+        <option>Yes</option>
+      </select>
+    </label>
+    <label class="field"><span>Your name</span><input name="name" placeholder="Your name" required /></label>
+    <label class="field"><span>Your phone number</span><input name="phone" type="tel" placeholder="479-555-0123" required /></label>
+    <label class="field full"><span>Your email (optional — for the written confirmation)</span><input name="email" type="email" placeholder="you@example.com" /></label>
+    <label class="field full"><span>Buying a replacement from me, or just selling yours?</span>
+      <select name="intent" required>
+        <option value="">Pick one</option>
+        <option>Trading toward another truck</option>
+        <option>Just selling mine</option>
+      </select>
+    </label>
+    <label class="consent full"><input type="checkbox" name="text_consent" required /> Text me about my trade.</label>
+    <div class="form-actions">
+      <button class="btn-amber" type="submit">Get my trade value</button>
+      <a class="btn-ghost" href="#/trade/photos">Add photos of my trade</a>
+    </div>
+    <p class="form-msg" id="trade-msg" role="status"></p>
+    <div class="form-actions" id="trade-next" hidden>
+      <a class="btn-dark" href="#/trade/photos">Now add photos — a firmer number, faster</a>
+    </div>
+  </form>
+  ${footerHTML()}`;
+  document.querySelector('#trade-form').addEventListener('submit', submitTrade);
 }
 
 async function submitTrade(event) {
@@ -199,28 +407,618 @@ async function submitTrade(event) {
   const model = (fd.get('model') || '').toString().trim();
   const mileageRaw = (fd.get('mileage') || '').toString().replace(/[^0-9]/g, '');
   const mileageFmt = mileageRaw ? Number(mileageRaw).toLocaleString() : '';
-  const summary = `Trade-in: ${year} ${make} ${model}${mileageFmt ? `, ${mileageFmt} miles` : ''}, condition ${fd.get('condition')}, accidents: ${fd.get('accidents')}. Intent: ${fd.get('intent')}.`;
+  const name = (fd.get('name') || '').toString().trim();
+  const phoneVal = (fd.get('phone') || '').toString().trim();
+  const intent = (fd.get('intent') || '').toString();
+  const promise = timingPromise();
+  const summary = `Trade-in: ${year} ${make} ${model}${mileageFmt ? `, ${mileageFmt} miles` : ''}, condition ${fd.get('condition')}, accidents: ${fd.get('accidents')}. Intent: ${intent}. Number promised: ${promise}.`;
   button.disabled = true;
   msg.textContent = 'Sending...';
   const { error } = await supabase.from('leads').insert({
-    name: (fd.get('name') || '').toString().trim(),
-    phone: (fd.get('phone') || '').toString().trim(),
+    name,
+    phone: phoneVal,
     email: (fd.get('email') || '').toString().trim() || null,
     vehicle_vin: null,
     stock_number: null,
     message: summary,
     source: 'trade-widget',
-    intent: (fd.get('intent') || '').toString(),
+    intent,
     text_consent: fd.get('text_consent') === 'on',
     status: 'new'
   });
   button.disabled = false;
   if (error) {
-    msg.textContent = `Something went wrong sending that. Call or text me at ${phone} and I will take it from there.`;
+    msg.textContent = `Something went wrong sending that. Call or text me at ${PHONE} and I will take it from there.`;
     return;
   }
+  try {
+    sessionStorage.setItem('nwa-trade-context', JSON.stringify({
+      name, phone: phoneVal, intent,
+      vehicle: `${year} ${make} ${model}`.trim(),
+      mileage: mileageFmt
+    }));
+  } catch { /* private mode — photo flow will ask again */ }
   form.reset();
-  msg.textContent = `Got your trade info, thank you. A real manager appraises every trade, so I'll text you an actual number we can write a check for. If you need me before then, call or text me at ${phone}.`;
+  msg.textContent = `Got your trade info, thank you. A real manager appraises every trade, so I'll text you an actual number we can write a check for ${promise}. If you need me before then, call or text me at ${PHONE}.`;
+  const next = document.querySelector('#trade-next');
+  if (next) next.hidden = false;
 }
 
-loadVehicles();
+/* ------------------------------------------------------------ photo flow */
+// Guided trade-in photo capture, modeled on the PAVE/Driveway flow:
+// texted link -> full-screen mobile web flow -> outline overlay per
+// shot -> real-time quality gate -> review -> submit.
+const SHOTS = [
+  { key: 'vin', label: 'VIN barcode', required: true, outline: 'vin', instruction: "Open the driver door and photograph the VIN barcode sticker on the door frame, inside the frame lines." },
+  { key: 'odometer', label: 'Odometer', required: true, outline: 'dash', instruction: 'Start the vehicle and photograph the dash so the mileage reading is clear.' },
+  { key: 'front', label: 'Front', required: true, outline: 'front', instruction: 'Stand in front of the vehicle and fit the whole front inside the outline.' },
+  { key: 'front34-driver', label: 'Front 3/4 — driver side', required: true, outline: 'three-quarter', instruction: 'Stand at the front driver-side corner, at an angle, and fit the whole vehicle inside the outline.' },
+  { key: 'driver-profile', label: 'Driver side profile', required: true, outline: 'side', instruction: 'Stand square to the driver side and fit the whole side inside the outline.' },
+  { key: 'rear34-driver', label: 'Rear 3/4 — driver side', required: true, outline: 'three-quarter', instruction: 'Stand at the rear driver-side corner, at an angle, and fit the whole vehicle inside the outline.' },
+  { key: 'rear', label: 'Rear', required: true, outline: 'rear', instruction: 'Stand behind the vehicle and fit the whole rear inside the outline.' },
+  { key: 'interior', label: 'Interior', required: true, outline: 'interior', instruction: 'Open the driver door wide and photograph the front seats and dash.' },
+  { key: 'rear34-passenger', label: 'Rear 3/4 — passenger side', required: false, outline: 'three-quarter', instruction: 'Stand at the rear passenger-side corner, at an angle, and fit the whole vehicle inside the outline.' },
+  { key: 'passenger-profile', label: 'Passenger side profile', required: false, outline: 'side', instruction: 'Stand square to the passenger side and fit the whole side inside the outline.' },
+  { key: 'front34-passenger', label: 'Front 3/4 — passenger side', required: false, outline: 'three-quarter', instruction: 'Stand at the front passenger-side corner, at an angle, and fit the whole vehicle inside the outline.' },
+  { key: 'wheel', label: 'Front wheel and tire', required: false, outline: 'wheel', instruction: 'Get close to a front wheel so the tire tread and the wheel fill the frame.' }
+];
+const TOTAL_SHOTS = SHOTS.length;
+
+function outlineSVG(type) {
+  const S = 'stroke="#ffffff" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" opacity="0.92"';
+  const F = 'stroke="#f5a300" stroke-width="2.5" fill="none" opacity="0.9"';
+  const frame = `<rect x="14" y="14" width="412" height="212" rx="10" ${F} stroke-dasharray="10 8"/>`;
+  const wheels = `<circle cx="112" cy="168" r="21" ${S}/><circle cx="328" cy="168" r="21" ${S}/>`;
+  const sideBody = `<path d="M28 158 L40 116 Q46 100 74 94 L128 88 Q158 52 214 50 Q272 52 306 86 L376 92 Q406 96 412 116 L416 158" ${S}/><path d="M150 88 Q172 58 212 56 L212 88 Z" ${S}/><path d="M224 56 Q262 58 292 86 L224 88 Z" ${S}/>`;
+  switch (type) {
+    case 'front':
+      return `<svg viewBox="0 0 440 240" role="img" aria-label="Front of vehicle outline">${frame}<path d="M96 196 L104 108 Q106 84 132 78 L308 78 Q334 84 336 108 L344 196" ${S}/><path d="M140 78 L156 118 L284 118 L300 78" ${S}/><rect x="176" y="140" width="88" height="26" rx="4" ${S}/><circle cx="126" cy="140" r="11" ${S}/><circle cx="314" cy="140" r="11" ${S}/><path d="M96 196 L344 196" ${S}/></svg>`;
+    case 'rear':
+      return `<svg viewBox="0 0 440 240" role="img" aria-label="Rear of vehicle outline">${frame}<path d="M96 196 L104 108 Q106 84 132 78 L308 78 Q334 84 336 108 L344 196" ${S}/><path d="M140 78 L152 112 L288 112 L300 78" ${S}/><rect x="118" y="128" width="34" height="14" rx="4" ${S}/><rect x="288" y="128" width="34" height="14" rx="4" ${S}/><rect x="188" y="146" width="64" height="22" rx="4" ${S}/><path d="M96 196 L344 196" ${S}/></svg>`;
+    case 'side':
+      return `<svg viewBox="0 0 440 240" role="img" aria-label="Side profile outline">${frame}${sideBody}${wheels}<path d="M28 158 L416 158" ${S}/></svg>`;
+    case 'three-quarter':
+      return `<svg viewBox="0 0 440 240" role="img" aria-label="Three-quarter view outline">${frame}<path d="M52 162 L66 118 L120 100 L300 92 L368 108 L392 128 L390 162" ${S}/><path d="M120 100 L168 66 L286 64 L300 92" ${S}/><circle cx="118" cy="164" r="20" ${S}/><circle cx="330" cy="164" r="20" ${S}/><path d="M52 162 L390 162" ${S}/><path d="M368 108 L366 162" ${S}/></svg>`;
+    case 'interior':
+      return `<svg viewBox="0 0 440 240" role="img" aria-label="Interior outline">${frame}<rect x="86" y="86" width="86" height="88" rx="14" ${S}/><rect x="96" y="52" width="66" height="36" rx="10" ${S}/><rect x="268" y="86" width="86" height="88" rx="14" ${S}/><rect x="278" y="52" width="66" height="36" rx="10" ${S}/><circle cx="220" cy="120" r="26" ${S}/></svg>`;
+    case 'dash':
+      return `<svg viewBox="0 0 440 240" role="img" aria-label="Dashboard and odometer outline">${frame}<rect x="70" y="60" width="300" height="120" rx="14" ${S}/><circle cx="150" cy="120" r="36" ${S}/><circle cx="292" cy="120" r="36" ${S}/><rect x="196" y="102" width="48" height="20" rx="4" ${F}/></svg>`;
+    case 'vin':
+      return `<svg viewBox="0 0 440 240" role="img" aria-label="VIN barcode frame">${frame}<rect x="96" y="66" width="248" height="108" rx="8" ${S}/><path d="M124 88 v64 M140 88 v64 M152 88 v64 M172 88 v64 M184 88 v64 M204 88 v64 M216 88 v64 M240 88 v64 M252 88 v64 M276 88 v64 M292 88 v64 M316 88 v64" ${S}/></svg>`;
+    case 'wheel':
+      return `<svg viewBox="0 0 440 240" role="img" aria-label="Wheel close-up outline">${frame}<circle cx="220" cy="120" r="82" ${S}/><circle cx="220" cy="120" r="34" ${S}/><path d="M220 38 v164 M138 120 h164 M162 62 l116 116 M278 62 L162 178" ${S}/></svg>`;
+    case 'damage':
+      return `<svg viewBox="0 0 440 240" role="img" aria-label="Damage close-up frame">${frame}<rect x="120" y="56" width="200" height="128" rx="10" ${S} stroke-dasharray="8 7"/><path d="M220 84 l10 22 22 2 -16 16 5 24 -21 -12 -21 12 5 -24 -16 -16 22 -2 Z" ${F}/></svg>`;
+    default:
+      return `<svg viewBox="0 0 440 240" role="img" aria-label="Vehicle outline">${frame}${sideBody}${wheels}</svg>`;
+  }
+}
+
+let photoState = null;
+
+function readTradeContext() {
+  try {
+    const raw = sessionStorage.getItem('nwa-trade-context');
+    return raw ? JSON.parse(raw) : null;
+  } catch { return null; }
+}
+
+function freshPhotoState() {
+  const ctx = readTradeContext();
+  return {
+    screen: 'prep', // prep | capture | damage | review | done
+    idx: 0,
+    pending: null, // { analysis, verdict } for the current shot
+    results: {}, // shotKey -> { status, blob, thumbUrl, issues, width, height, attempts }
+    damage: [], // array of result objects
+    damagePending: null,
+    hasContext: !!ctx,
+    contact: ctx ? { name: ctx.name || '', phone: ctx.phone || '', vehicle: ctx.vehicle || '', mileage: ctx.mileage || '', intent: ctx.intent || '' }
+                  : { name: '', phone: '', vehicle: '', mileage: '', intent: '' },
+    consent: !!ctx,
+    submitResult: null
+  };
+}
+
+function loadImageFromFile(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => resolve({ img, url });
+    img.onerror = reject;
+    img.src = url;
+  });
+}
+
+// Client-side quality gate: resolution, exposure, blur (Laplacian variance).
+async function analyzePhoto(file) {
+  const { img, url } = await loadImageFromFile(file);
+  const W = img.naturalWidth;
+  const H = img.naturalHeight;
+  const aw = 480;
+  const ah = Math.max(1, Math.round(aw * H / W));
+  const c = document.createElement('canvas');
+  c.width = aw; c.height = ah;
+  const cx = c.getContext('2d', { willReadFrequently: true });
+  cx.drawImage(img, 0, 0, aw, ah);
+  const data = cx.getImageData(0, 0, aw, ah).data;
+  const gray = new Float32Array(aw * ah);
+  let sum = 0;
+  let clipped = 0;
+  for (let i = 0, p = 0; i < data.length; i += 4, p++) {
+    const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+    gray[p] = lum;
+    sum += lum;
+    if (lum >= 254 || lum <= 2) clipped++;
+  }
+  const mean = sum / (aw * ah);
+  const clippedFrac = clipped / (aw * ah);
+  // Laplacian variance over the interior (skip 2px border).
+  let lsum = 0;
+  let lcount = 0;
+  const lap = new Float32Array(aw * ah);
+  for (let y = 2; y < ah - 2; y++) {
+    for (let x = 2; x < aw - 2; x++) {
+      const p = y * aw + x;
+      const v = 4 * gray[p] - gray[p - 1] - gray[p + 1] - gray[p - aw] - gray[p + aw];
+      lap[p] = v;
+      lsum += v;
+      lcount++;
+    }
+  }
+  const lmean = lsum / lcount;
+  let lvar = 0;
+  for (let y = 2; y < ah - 2; y++) {
+    for (let x = 2; x < aw - 2; x++) {
+      const d = lap[y * aw + x] - lmean;
+      lvar += d * d;
+    }
+  }
+  lvar /= lcount;
+
+  const issues = [];
+  if (Math.max(W, H) < 1200) issues.push({ code: 'low-resolution', text: 'That photo came through at low resolution. Move a little closer and retake it.' });
+  if (mean < 35) issues.push({ code: 'too-dark', text: 'That photo is too dark to appraise. Move the vehicle into better light and retake it.' });
+  else if (mean > 228 || clippedFrac > 0.4) issues.push({ code: 'washed-out', text: 'That photo is washed out. Shade the vehicle, turn off the flash, and retake it.' });
+  if (lvar < 30) issues.push({ code: 'blurry', text: 'That photo looks blurry. Hold the phone steady, tap the vehicle on screen to focus, and retake it.' });
+
+  // Compressed copy for upload: max dimension 1600, JPEG 0.82.
+  const scale = Math.min(1, 1600 / Math.max(W, H));
+  const bw = Math.round(W * scale);
+  const bh = Math.round(H * scale);
+  const bc = document.createElement('canvas');
+  bc.width = bw; bc.height = bh;
+  bc.getContext('2d').drawImage(img, 0, 0, bw, bh);
+  const blob = await new Promise(res => bc.toBlob(res, 'image/jpeg', 0.82));
+  URL.revokeObjectURL(url);
+  return { issues, blob, width: W, height: H, thumbUrl: URL.createObjectURL(blob) };
+}
+
+function photoTopbarHTML() {
+  const s = photoState;
+  let label = 'Trade photos';
+  let count = '';
+  if (s.screen === 'capture') {
+    const shot = SHOTS[s.idx];
+    label = shot.label;
+    count = `Shot ${s.idx + 1} of ${TOTAL_SHOTS}`;
+  } else if (s.screen === 'damage') {
+    label = 'Damage close-ups';
+    count = 'Almost done';
+  } else if (s.screen === 'review') {
+    label = 'Review';
+    count = 'Check them over';
+  } else if (s.screen === 'done') {
+    label = 'Sent';
+    count = '';
+  }
+  const progress = s.screen === 'capture' ? ((s.idx) / TOTAL_SHOTS) * 100
+    : s.screen === 'damage' ? 92
+    : s.screen === 'review' ? 97
+    : s.screen === 'done' ? 100 : 4;
+  return `
+  <div class="photo-topbar">
+    <span class="step-count">${esc(count || label)}</span>
+    ${s.screen === 'capture' ? `<span class="shot-tag">${SHOTS[s.idx].required ? 'Required' : 'Optional — firmer number'}</span>` : `<span class="shot-tag">${esc(label)}</span>`}
+  </div>
+  <div class="progress-track"><div class="progress-fill" style="width:${progress}%"></div></div>`;
+}
+
+function renderPhotoApp() {
+  if (!photoState) photoState = freshPhotoState();
+  const s = photoState;
+  if (s.screen === 'prep') return renderPhotoPrep();
+  if (s.screen === 'capture') return renderPhotoCapture();
+  if (s.screen === 'damage') return renderPhotoDamage();
+  if (s.screen === 'review') return renderPhotoReview();
+  if (s.screen === 'done') return renderPhotoDone();
+}
+
+function renderPhotoPrep() {
+  const s = photoState;
+  const ctxNote = s.hasContext
+    ? `<div class="check-note good">Got your trade info for the ${esc(s.contact.vehicle || 'vehicle')}. Add photos and a real manager can put a firmer number on it, faster.</div>`
+    : '';
+  const contactFields = s.hasContext ? '' : `
+    <div class="contact-mini">
+      <label><span>Your name</span><input id="pf-name" value="${esc(s.contact.name)}" autocomplete="name" /></label>
+      <label><span>Your phone number</span><input id="pf-phone" type="tel" value="${esc(s.contact.phone)}" autocomplete="tel" /></label>
+      <label><span>Vehicle (year, make, model)</span><input id="pf-vehicle" value="${esc(s.contact.vehicle)}" placeholder="2019 Ford F-150" /></label>
+      <label><span>Mileage</span><input id="pf-mileage" inputmode="numeric" value="${esc(s.contact.mileage)}" placeholder="85,000" /></label>
+      <label class="consent" style="display:flex;gap:8px;align-items:center;font-weight:600;"><input type="checkbox" id="pf-consent" ${s.consent ? 'checked' : ''} /> Text me about my trade.</label>
+    </div>`;
+  app.innerHTML = `
+  <div class="photo-app">
+    ${photoTopbarHTML()}
+    <div class="photo-main">
+      <h1>Photograph your trade</h1>
+      <p>About a dozen guided photos — roughly four minutes — is what lets a real manager put a firm number on your vehicle without seeing it in person. A number based on a guess is the kind that changes at the store. These photos are how yours doesn't.</p>
+      ${ctxNote}
+      <h2>Before you start</h2>
+      <ul class="prep-list">
+        <li>Wash the vehicle if you can — dirt hides dents.</li>
+        <li>Park in an open, well-lit spot with room to walk all the way around it.</li>
+        <li>Avoid direct sunlight and don't use portrait mode or flash.</li>
+        <li>Don't move the vehicle once you start.</li>
+        <li>Every photo is checked as you take it — if one isn't usable, it will ask you to retake it on the spot.</li>
+      </ul>
+      ${contactFields}
+      <div class="photo-actions">
+        <button class="btn-amber" id="pf-start" type="button">Start the photos</button>
+        <a class="btn-ghost" href="#/trade" style="text-align:center;">Back to the trade form</a>
+      </div>
+      <p style="margin-top:14px;font-size:14px;">Rather not mess with photos? Just bring it by and we'll look at it in person.</p>
+    </div>
+  </div>`;
+  document.querySelector('#pf-start').addEventListener('click', () => {
+    if (!s.hasContext) {
+      s.contact.name = document.querySelector('#pf-name').value.trim();
+      s.contact.phone = document.querySelector('#pf-phone').value.trim();
+      s.contact.vehicle = document.querySelector('#pf-vehicle').value.trim();
+      s.contact.mileage = document.querySelector('#pf-mileage').value.trim();
+      s.consent = document.querySelector('#pf-consent').checked;
+      if (!s.contact.name || !s.contact.phone || !s.contact.vehicle) {
+        alert('I need your name, phone, and the vehicle so the photos land with the right trade.');
+        return;
+      }
+      if (!s.consent) {
+        alert('Check the text consent box so I can text you your number.');
+        return;
+      }
+    }
+    s.screen = 'capture';
+    s.idx = 0;
+    renderPhotoApp();
+  });
+}
+
+function renderPhotoCapture() {
+  const s = photoState;
+  const shot = SHOTS[s.idx];
+  const pending = s.pending;
+  let body = '';
+  if (!pending) {
+    body = `
+      <h2>${esc(shot.label)}</h2>
+      <p>${esc(shot.instruction)}</p>
+      <div class="outline-stage">${outlineSVG(shot.outline)}</div>
+      <div class="photo-actions">
+        <label class="btn-amber file-trigger">Take photo<input type="file" id="shot-file" accept="image/*" capture="environment" /></label>
+        <button class="link-btn" id="shot-skip" type="button">Skip this shot</button>
+      </div>`;
+  } else if (pending.verdict === 'checking') {
+    body = `
+      <h2>${esc(shot.label)}</h2>
+      <p>Checking that photo...</p>
+      <img class="shot-preview" src="${pending.analysis.thumbUrl}" alt="Your ${esc(shot.label)} photo" />`;
+  } else if (pending.verdict === 'fail') {
+    const attempts = (s.results[shot.key]?.attempts || 0);
+    body = `
+      <h2>${esc(shot.label)}</h2>
+      <img class="shot-preview" src="${pending.analysis.thumbUrl}" alt="Your ${esc(shot.label)} photo" />
+      <div class="check-note bad">${pending.analysis.issues.map(i => esc(i.text)).join('<br>')}</div>
+      <div class="photo-actions">
+        <label class="btn-amber file-trigger">Retake photo<input type="file" id="shot-file" accept="image/*" capture="environment" /></label>
+        ${attempts >= 2 ? '<button class="btn-ghost" id="shot-use-anyway" type="button">Use it anyway</button>' : ''}
+        <button class="link-btn" id="shot-skip" type="button">Skip this shot</button>
+      </div>`;
+  } else {
+    body = `
+      <h2>${esc(shot.label)}</h2>
+      <img class="shot-preview" src="${pending.analysis.thumbUrl}" alt="Your ${esc(shot.label)} photo" />
+      <div class="check-note good">That one works.</div>
+      <div class="photo-actions">
+        <button class="btn-amber" id="shot-next" type="button">${s.idx + 1 >= TOTAL_SHOTS ? 'Continue' : 'Next shot'}</button>
+        <label class="btn-ghost file-trigger" style="text-align:center;">Retake<input type="file" id="shot-file" accept="image/*" capture="environment" /></label>
+      </div>`;
+  }
+  app.innerHTML = `
+  <div class="photo-app">
+    ${photoTopbarHTML()}
+    <div class="photo-main">${body}</div>
+  </div>`;
+  const fileInput = document.querySelector('#shot-file');
+  if (fileInput) fileInput.addEventListener('change', e => handleShotFile(e.target.files[0]));
+  const skip = document.querySelector('#shot-skip');
+  if (skip) skip.addEventListener('click', () => {
+    s.results[shot.key] = { status: 'skipped', attempts: s.results[shot.key]?.attempts || 0 };
+    s.pending = null;
+    advanceShot();
+  });
+  const useAnyway = document.querySelector('#shot-use-anyway');
+  if (useAnyway) useAnyway.addEventListener('click', () => {
+    const a = s.pending.analysis;
+    s.results[shot.key] = { status: 'flagged', blob: a.blob, thumbUrl: a.thumbUrl, issues: a.issues, width: a.width, height: a.height, attempts: s.results[shot.key]?.attempts || 0 };
+    s.pending = null;
+    advanceShot();
+  });
+  const next = document.querySelector('#shot-next');
+  if (next) next.addEventListener('click', () => { s.pending = null; advanceShot(); });
+}
+
+async function handleShotFile(file) {
+  const s = photoState;
+  const shot = SHOTS[s.idx];
+  if (!file) return;
+  s.pending = { verdict: 'checking', analysis: { thumbUrl: URL.createObjectURL(file) } };
+  renderPhotoApp();
+  try {
+    const analysis = await analyzePhoto(file);
+    const prevAttempts = s.results[shot.key]?.attempts || 0;
+    if (analysis.issues.length) {
+      s.results[shot.key] = { status: 'attempt', attempts: prevAttempts + 1 };
+      s.pending = { verdict: 'fail', analysis };
+    } else {
+      s.results[shot.key] = { status: 'ok', blob: analysis.blob, thumbUrl: analysis.thumbUrl, issues: [], width: analysis.width, height: analysis.height, attempts: prevAttempts };
+      s.pending = { verdict: 'pass', analysis };
+    }
+  } catch {
+    s.pending = { verdict: 'fail', analysis: { thumbUrl: '', issues: [{ code: 'unreadable', text: 'That photo could not be read. Retake it.' }] } };
+    s.results[shot.key] = { status: 'attempt', attempts: (s.results[shot.key]?.attempts || 0) + 1 };
+  }
+  renderPhotoApp();
+}
+
+function advanceShot() {
+  const s = photoState;
+  if (s.idx + 1 < TOTAL_SHOTS) {
+    s.idx += 1;
+    // Crossing from required (first 8) into optional shots.
+    if (s.idx === 8) {
+      // fall through to the optional intro via damage-style interstitial:
+      // reuse capture screen; optional shots are skippable the same way.
+    }
+    s.screen = 'capture';
+  } else {
+    s.screen = 'damage';
+  }
+  renderPhotoApp();
+}
+
+function renderPhotoDamage() {
+  const s = photoState;
+  const items = s.damage.map((r, i) => `
+    <div class="review-item">
+      <img src="${r.thumbUrl}" alt="Damage close-up ${i + 1}" />
+      <div class="r-body"><b>Damage close-up ${i + 1}</b>${r.status === 'flagged' ? '<span class="flag">Flagged: ' + esc(r.issues.map(x => x.code).join(', ')) + '</span>' : 'Looks good'}</div>
+    </div>`).join('');
+  let pendingBlock = '';
+  if (s.damagePending) {
+    const p = s.damagePending;
+    if (p.verdict === 'fail') {
+      pendingBlock = `
+        <img class="shot-preview" src="${p.analysis.thumbUrl}" alt="Damage photo to check" />
+        <div class="check-note bad">${p.analysis.issues.map(i => esc(i.text)).join('<br>')}</div>
+        <div class="photo-actions">
+          <label class="btn-amber file-trigger">Retake photo<input type="file" id="dmg-file" accept="image/*" capture="environment" /></label>
+          ${(s.damageAttempts || 0) >= 2 ? '<button class="btn-ghost" id="dmg-use" type="button">Use it anyway</button>' : ''}
+          <button class="link-btn" id="dmg-discard" type="button">Discard this one</button>
+        </div>`;
+    } else if (p.verdict === 'pass') {
+      pendingBlock = `
+        <img class="shot-preview" src="${p.analysis.thumbUrl}" alt="Damage photo" />
+        <div class="check-note good">That one works.</div>
+        <div class="photo-actions">
+          <button class="btn-amber" id="dmg-keep" type="button">Keep this photo</button>
+          <label class="btn-ghost file-trigger" style="text-align:center;">Retake<input type="file" id="dmg-file" accept="image/*" capture="environment" /></label>
+        </div>`;
+    } else {
+      pendingBlock = '<p>Checking that photo...</p>';
+    }
+  }
+  app.innerHTML = `
+  <div class="photo-app">
+    ${photoTopbarHTML()}
+    <div class="photo-main">
+      <h2>Any damage to show?</h2>
+      <p>Dents, scratches, curb rash, a cracked windshield — close-ups of the flaws get you a number that holds up. Hiding them just moves the surprise to the store. Skip this if there is nothing to show.</p>
+      <div class="outline-stage">${outlineSVG('damage')}</div>
+      ${items ? `<div class="review-grid">${items}</div>` : ''}
+      ${pendingBlock}
+      ${!s.damagePending ? `
+      <div class="photo-actions">
+        <label class="btn-amber file-trigger">Add a damage photo<input type="file" id="dmg-file" accept="image/*" capture="environment" /></label>
+        <button class="btn-dark" id="dmg-done" type="button">Review my photos</button>
+      </div>` : ''}
+    </div>
+  </div>`;
+  const fi = document.querySelector('#dmg-file');
+  if (fi) fi.addEventListener('change', e => handleDamageFile(e.target.files[0]));
+  const done = document.querySelector('#dmg-done');
+  if (done) done.addEventListener('click', () => { s.screen = 'review'; renderPhotoApp(); });
+  const keep = document.querySelector('#dmg-keep');
+  if (keep) keep.addEventListener('click', () => {
+    const a = s.damagePending.analysis;
+    s.damage.push({ status: 'ok', blob: a.blob, thumbUrl: a.thumbUrl, issues: [], width: a.width, height: a.height });
+    s.damagePending = null;
+    s.damageAttempts = 0;
+    renderPhotoApp();
+  });
+  const use = document.querySelector('#dmg-use');
+  if (use) use.addEventListener('click', () => {
+    const a = s.damagePending.analysis;
+    s.damage.push({ status: 'flagged', blob: a.blob, thumbUrl: a.thumbUrl, issues: a.issues, width: a.width, height: a.height });
+    s.damagePending = null;
+    s.damageAttempts = 0;
+    renderPhotoApp();
+  });
+  const discard = document.querySelector('#dmg-discard');
+  if (discard) discard.addEventListener('click', () => { s.damagePending = null; renderPhotoApp(); });
+}
+
+async function handleDamageFile(file) {
+  const s = photoState;
+  if (!file) return;
+  s.damagePending = { verdict: 'checking', analysis: { thumbUrl: URL.createObjectURL(file) } };
+  renderPhotoApp();
+  try {
+    const analysis = await analyzePhoto(file);
+    if (analysis.issues.length) {
+      s.damageAttempts = (s.damageAttempts || 0) + 1;
+      s.damagePending = { verdict: 'fail', analysis };
+    } else {
+      s.damagePending = { verdict: 'pass', analysis };
+    }
+  } catch {
+    s.damageAttempts = (s.damageAttempts || 0) + 1;
+    s.damagePending = { verdict: 'fail', analysis: { thumbUrl: '', issues: [{ code: 'unreadable', text: 'That photo could not be read. Retake it.' }] } };
+  }
+  renderPhotoApp();
+}
+
+function renderPhotoReview() {
+  const s = photoState;
+  const items = SHOTS.map((shot, i) => {
+    const r = s.results[shot.key];
+    if (!r || r.status === 'skipped' || r.status === 'attempt') {
+      return `<div class="review-item"><div class="r-body"><b>${esc(shot.label)}</b><span class="missing">No photo</span><br><button class="link-btn" data-retake="${i}" type="button">Take it</button></div></div>`;
+    }
+    return `<div class="review-item">
+      <img src="${r.thumbUrl}" alt="${esc(shot.label)}" />
+      <div class="r-body"><b>${esc(shot.label)}</b>${r.status === 'flagged' ? '<span class="flag">Flagged: ' + esc(r.issues.map(x => x.code).join(', ')) + '</span>' : 'Looks good'}<br><button class="link-btn" data-retake="${i}" type="button">Retake</button></div>
+    </div>`;
+  }).join('');
+  const dmg = s.damage.length ? `<p style="margin-top:6px;">Damage close-ups attached: ${s.damage.length}</p>` : '';
+  app.innerHTML = `
+  <div class="photo-app">
+    ${photoTopbarHTML()}
+    <div class="photo-main">
+      <h2>Review your photos</h2>
+      <p>Vehicle: ${esc(s.contact.vehicle || 'Not specified')}${s.contact.mileage ? ` &bull; ${esc(s.contact.mileage)} miles` : ''}<br>
+      These go to Jeremy with your trade info. He'll text your number ${timingPromise()}.</p>
+      <div class="review-grid">${items}</div>
+      ${dmg}
+      <div class="photo-actions">
+        <button class="btn-amber" id="review-submit" type="button">Send my photos</button>
+        <p class="form-msg" id="review-msg" role="status"></p>
+      </div>
+    </div>
+  </div>`;
+  document.querySelectorAll('[data-retake]').forEach(btn => btn.addEventListener('click', () => {
+    s.idx = Number(btn.dataset.retake);
+    s.pending = null;
+    s.screen = 'capture';
+    renderPhotoApp();
+  }));
+  document.querySelector('#review-submit').addEventListener('click', submitPhotos);
+}
+
+async function submitPhotos() {
+  const s = photoState;
+  const msg = document.querySelector('#review-msg');
+  const btn = document.querySelector('#review-submit');
+  btn.disabled = true;
+  msg.textContent = 'Sending...';
+  const folder = `${Date.now()}-${(s.contact.phone || '').replace(/[^0-9]/g, '') || 'nophone'}`;
+  const lines = [];
+  let captured = 0;
+  let uploaded = 0;
+  const entries = SHOTS.map(shot => ({ shot, r: s.results[shot.key] }));
+  s.damage.forEach((r, i) => entries.push({ shot: { key: `damage-${i + 1}`, label: `Damage close-up ${i + 1}` }, r }));
+  for (const { shot, r } of entries) {
+    if (!r || r.status === 'skipped' || r.status === 'attempt') {
+      lines.push(`${shot.label}: not taken`);
+      continue;
+    }
+    captured++;
+    const flagNote = r.status === 'flagged' ? ` — FLAGGED (${r.issues.map(x => x.code).join(', ')})` : '';
+    const path = `${folder}/${shot.key}.jpg`;
+    const { error } = await supabase.storage.from('trade-photos').upload(path, r.blob, { contentType: 'image/jpeg', upsert: true });
+    if (!error) {
+      uploaded++;
+      lines.push(`${shot.label}: uploaded to trade-photos/${path}${flagNote}`);
+    } else {
+      lines.push(`${shot.label}: captured ${r.width}x${r.height}${flagNote} — UPLOAD FAILED: ${error.message}`);
+    }
+  }
+  const uploadNote = captured > 0 && uploaded < captured
+    ? `\nNOTE: ${captured - uploaded} of ${captured} photos did not upload (storage bucket 'trade-photos' may not exist yet — see supabase/migrations/2026-12-07-trade-photos-bucket.sql). Photo metadata is recorded here; the photos themselves stayed on the customer's phone.`
+    : '';
+  const message = `Trade photos for ${s.contact.vehicle || 'unspecified vehicle'}${s.contact.mileage ? `, ${s.contact.mileage} miles` : ''}. Submitted from the guided photo flow. Number promised: ${timingPromise()}.\n${lines.join('\n')}${uploadNote}`;
+  const { error } = await supabase.from('leads').insert({
+    name: s.contact.name || null,
+    phone: s.contact.phone || null,
+    email: null,
+    vehicle_vin: null,
+    stock_number: null,
+    message,
+    source: 'trade-photos',
+    intent: s.contact.intent || null,
+    text_consent: !!s.consent,
+    status: 'new'
+  });
+  if (error) {
+    btn.disabled = false;
+    msg.textContent = `Something went wrong sending that. Call or text me at ${PHONE} and I will take it from there.`;
+    return;
+  }
+  s.submitResult = { captured, uploaded };
+  s.screen = 'done';
+  renderPhotoApp();
+}
+
+function renderPhotoDone() {
+  const s = photoState;
+  const r = s.submitResult || { captured: 0, uploaded: 0 };
+  const photoLine = r.captured === 0
+    ? 'Your trade info is in.'
+    : r.uploaded === r.captured
+      ? `Your info and all ${r.captured} photos are in.`
+      : `Your trade info is in. The photo upload did not go through on this end — I'll text you about the photos, or just bring the vehicle by and we'll look at it in person.`;
+  app.innerHTML = `
+  <div class="photo-app">
+    ${photoTopbarHTML()}
+    <div class="photo-main">
+      <h1>Got it — thank you.</h1>
+      <p>${photoLine}</p>
+      <p>A real manager appraises every trade, so I'll text you an actual number we can write a check for ${timingPromise()}. If you need me before then, call or text me at ${PHONE}.</p>
+      <div class="photo-actions">
+        <a class="btn-amber" href="${smsHref}" style="text-align:center;">Text Jeremy</a>
+        <a class="btn-ghost" href="#/" style="text-align:center;">Back to inventory</a>
+      </div>
+    </div>
+  </div>`;
+}
+
+/* ---------------------------------------------------------------- router */
+function route() {
+  const h = location.hash || '#/';
+  photoState = null;
+  if (h.startsWith('#/trade/photos')) {
+    renderPhotoApp();
+    window.scrollTo(0, 0);
+  } else if (h.startsWith('#/trade')) {
+    renderTrade();
+    window.scrollTo(0, 0);
+  } else {
+    renderHome();
+    if (h === '#inventory') {
+      setTimeout(() => document.querySelector('#inventory')?.scrollIntoView(), 60);
+    } else {
+      window.scrollTo(0, 0);
+    }
+  }
+}
+
+window.addEventListener('hashchange', route);
+route();

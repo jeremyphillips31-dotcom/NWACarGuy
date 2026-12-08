@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="300" viewBox="0 0 640 300">
+  
+  <rect x="26" y="30" width="588" height="240" rx="26" fill="none" stroke="#17468f" stroke-width="14"/>
+  <rect x="52" y="86" width="24" height="128" rx="6" fill="#c8352c"/>
+  <rect x="564" y="86" width="24" height="128" rx="6" fill="#c8352c"/>
+  <rect x="262" y="58" width="116" height="17" rx="8" fill="#111111"/>
+  <text x="153.4" y="169" font-family="'Barlow', Arial, sans-serif" font-weight="800" font-size="54" font-style="italic" letter-spacing="1" fill="#17468f">NWA</text><text x="279.0" y="169" font-family="'Barlow', Arial, sans-serif" font-weight="800" font-size="54" font-style="italic" letter-spacing="1" fill="#111111">CAR GUY</text>
+</svg>
