@@ -73,7 +73,7 @@ function headerHTML() {
     <a class="logo-link" href="#/" aria-label="NWA Car Guy — home"><img src="/logo.svg" alt="NWA Car Guy logo" /></a>
     <div class="header-actions">
       <nav class="header-nav">
-        <a href="#/">Inventory</a>
+        <a href="#/inventory">Inventory</a>
         <a href="#/reviews">Reviews</a>
         <a href="#/trade">What's my trade worth?</a>
         <a href="${smsHref}">Text Jeremy</a>
@@ -134,14 +134,60 @@ function renderReviews() {
 }
 
 /* ------------------------------------------------------------------ home */
+/* Inventory is organized into three buckets everywhere on the site:
+   New Ford / New Chrysler Dodge Jeep Ram / Used vehicles. The homepage
+   shows one featured row of 4 per bucket; the full grid lives on
+   #/inventory behind the same bucket split. */
+const BUCKETS = [
+  { id: 'newford', label: 'New Ford', short: 'new Ford', seeAll: 'See all new Ford' },
+  { id: 'newcdjr', label: 'New Chrysler Dodge Jeep Ram', short: 'new Chrysler Dodge Jeep Ram', seeAll: 'See all new Chrysler Dodge Jeep Ram' },
+  { id: 'used', label: 'Used vehicles', short: 'used', seeAll: 'See all used vehicles' }
+];
+const CDJR_MAKES = ['chrysler', 'dodge', 'jeep', 'ram'];
+
+function bucketOf(v) {
+  const cond = (v.condition || '').toLowerCase();
+  if (cond === 'used') return 'used';
+  if (cond === 'new') {
+    const make = (v.make || '').trim().toLowerCase();
+    if (make === 'ford') return 'newford';
+    if (CDJR_MAKES.includes(make)) return 'newcdjr';
+    // Any other new make comes off the CDJR stores' lots in practice;
+    // bucket it there so no live vehicle is ever invisible.
+    return 'newcdjr';
+  }
+  return 'used';
+}
+
+function bucketLabel(id) {
+  return (BUCKETS.find(b => b.id === id) || BUCKETS[0]).label;
+}
+
+function bucketShort(id) {
+  return (BUCKETS.find(b => b.id === id) || BUCKETS[0]).short;
+}
+
 const inv = {
   vehicles: [],
+  bucketList: [],
   filtered: [],
   loaded: false,
   loading: null,
+  bucket: 'newford',
   chip: 'all',
-  filters: { q: '', condition: 'all', maxPrice: '', body: 'all', store: 'all', superDuty: false }
+  filters: { q: '', maxPrice: '', body: 'all', store: 'all', superDuty: false }
 };
+
+function onVehiclesLoaded() {
+  const n = inv.vehicles.length;
+  const hc = document.querySelector('#hero-count');
+  if (hc) hc.textContent = `${n} vehicles`;
+  const bb = document.querySelector('#browse-btn');
+  if (bb) bb.textContent = `Browse the ${n}`;
+  if (document.querySelector('[data-featured]')) renderFeaturedRows();
+  updateBucketCounts();
+  if (document.querySelector('#inv-grid')) applyFilters();
+}
 
 function loadVehicles() {
   if (inv.loading) return inv.loading;
@@ -163,46 +209,12 @@ function loadVehicles() {
     }
     inv.vehicles = all;
     inv.loaded = true;
-    applyFilters();
+    onVehiclesLoaded();
   })();
   return inv.loading;
 }
 
-function applyChip(chip) {
-  inv.chip = chip;
-  const f = inv.filters;
-  f.condition = 'all'; f.body = 'all'; f.maxPrice = ''; f.superDuty = false;
-  if (chip === 'new') f.condition = 'new';
-  if (chip === 'used') f.condition = 'used';
-  if (chip === 'truck') f.body = 'truck';
-  if (chip === 'suv') f.body = 'suv';
-  if (chip === 'under30') f.maxPrice = '30000';
-  if (chip === 'superduty') f.superDuty = true;
-  const cond = document.querySelector('#f-condition');
-  const body = document.querySelector('#f-body');
-  const maxp = document.querySelector('#f-maxprice');
-  if (cond) cond.value = f.condition;
-  if (body) body.value = f.body;
-  if (maxp) maxp.value = f.maxPrice;
-  document.querySelectorAll('.chip').forEach(c => c.classList.toggle('active', c.dataset.chip === chip));
-  applyFilters();
-}
-
-function applyFilters() {
-  const { q, condition, maxPrice, body, store, superDuty } = inv.filters;
-  const query = q.trim().toLowerCase();
-  inv.filtered = inv.vehicles.filter(v => {
-    const text = `${v.year || ''} ${v.make || ''} ${v.model || ''} ${v.trim || ''} ${v.stock_number || ''}`.toLowerCase();
-    const priceOk = !maxPrice || (Number(v.price || 0) > 0 && Number(v.price) <= Number(maxPrice));
-    const conditionOk = condition === 'all' || (v.condition || '').toLowerCase() === condition;
-    const bodyOk = body === 'all' || bodyStyle(v) === body;
-    const storeOk = store === 'all' || (v.store || '') === store;
-    const sdOk = !superDuty || isSuperDuty(v);
-    return (!query || text.includes(query)) && priceOk && conditionOk && bodyOk && storeOk && sdOk;
-  });
-  renderInventory();
-}
-
+/* ------------------------------------------------------------ card markup */
 function cardNoun(v) {
   if (bodyStyle(v) === 'truck') return 'truck';
   const model = (v.model || '').toLowerCase();
@@ -211,26 +223,16 @@ function cardNoun(v) {
   return 'vehicle';
 }
 
-function renderInventory() {
-  const grid = document.querySelector('.grid');
-  const count = document.querySelector('.count-line');
-  if (!grid) return;
-  const filtering = inv.chip !== 'all' || inv.filters.q || inv.filters.store !== 'all';
-  count.textContent = inv.loaded
-    ? (filtering || inv.filtered.length !== inv.vehicles.length
-        ? `${inv.filtered.length} of ${inv.vehicles.length} vehicles match`
-        : `${inv.vehicles.length} vehicles on the ground across Lewis Automotive Group`)
-    : 'Loading inventory...';
-  grid.innerHTML = inv.filtered.map(v => {
-    const title = `${v.year || ''} ${v.make || ''} ${v.model || ''} ${v.trim || ''}`.trim();
-    const metaBits = [
-      (v.condition || '').toUpperCase(),
-      v.mileage ? milesFmt(v.mileage) : '',
-      v.stock_number ? `Stock #${v.stock_number}` : '',
-      v.store || ''
-    ].filter(Boolean).join(' &bull; ');
-    const smsBody = encodeURIComponent(`Hi Jeremy, can you send me details on the ${title}${v.stock_number ? `, stock ${v.stock_number}` : ''}?`);
-    return `
+function vehicleCardHTML(v) {
+  const title = `${v.year || ''} ${v.make || ''} ${v.model || ''} ${v.trim || ''}`.trim();
+  const metaBits = [
+    (v.condition || '').toUpperCase(),
+    v.mileage ? milesFmt(v.mileage) : '',
+    v.stock_number ? `Stock #${v.stock_number}` : '',
+    v.store || ''
+  ].filter(Boolean).join(' &bull; ');
+  const smsBody = encodeURIComponent(`Hi Jeremy, can you send me details on the ${title}${v.stock_number ? `, stock ${v.stock_number}` : ''}?`);
+  return `
     <article class="card">
       <img src="${esc(v.photo_url || '/placeholder.svg')}" alt="${esc(title)}" loading="lazy" />
       <div class="body">
@@ -242,11 +244,111 @@ function renderInventory() {
         ${v.vehicle_url ? `<a class="details-link" target="_blank" rel="noopener" href="${esc(v.vehicle_url)}">See full details</a>` : ''}
       </div>
     </article>`;
-  }).join('') || '<p class="empty">No vehicles match those filters. Try clearing the search, or text me what you are after and I will hunt it down.</p>';
 }
 
+/* ------------------------------------------------------- featured picking */
+// Take the first n vehicles from a sorted pool, allowing at most `cap`
+// cards per model name so a row is not four of the same truck. A second
+// pass fills any leftover slots (ignoring the cap) so a row is never
+// short when the pool itself has enough vehicles.
+function pickCapped(sorted, n, cap) {
+  const out = [];
+  const counts = {};
+  for (const v of sorted) {
+    const m = (v.model || '').trim();
+    if ((counts[m] || 0) >= cap) continue;
+    counts[m] = (counts[m] || 0) + 1;
+    out.push(v);
+    if (out.length === n) return out;
+  }
+  for (const v of sorted) {
+    if (out.length >= n) break;
+    if (!out.includes(v)) out.push(v);
+  }
+  return out;
+}
+
+function featuredPicks(bucketId) {
+  const pool = inv.vehicles.filter(v => bucketOf(v) === bucketId);
+  let sorted;
+  if (bucketId === 'used') {
+    sorted = pool
+      .filter(v => { const p = Number(v.price || 0); return p >= 8000 && p <= 40000; })
+      .sort((a, b) => (a.mileage == null ? Infinity : Number(a.mileage)) - (b.mileage == null ? Infinity : Number(b.mileage)));
+  } else {
+    sorted = [...pool].sort((a, b) => Number(b.price || 0) - Number(a.price || 0));
+  }
+  return pickCapped(sorted, 4, 2);
+}
+
+function renderFeaturedRows() {
+  document.querySelectorAll('[data-featured]').forEach(el => {
+    const picks = featuredPicks(el.dataset.featured);
+    el.innerHTML = picks.map(vehicleCardHTML).join('')
+      || '<p class="empty">Nothing in this group right now — text me what you are after and I will hunt it down.</p>';
+  });
+}
+
+/* ------------------------------------------------------------ filter logic */
+function applyChip(chip) {
+  inv.chip = chip;
+  const f = inv.filters;
+  f.body = 'all'; f.maxPrice = ''; f.superDuty = false;
+  if (chip === 'truck') f.body = 'truck';
+  if (chip === 'suv') f.body = 'suv';
+  if (chip === 'under30') f.maxPrice = '30000';
+  if (chip === 'superduty') f.superDuty = true;
+  const body = document.querySelector('#f-body');
+  const maxp = document.querySelector('#f-maxprice');
+  if (body) body.value = f.body;
+  if (maxp) maxp.value = f.maxPrice;
+  document.querySelectorAll('.chip').forEach(c => c.classList.toggle('active', c.dataset.chip === chip));
+  applyFilters();
+}
+
+function applyFilters() {
+  const { q, maxPrice, body, store, superDuty } = inv.filters;
+  const query = q.trim().toLowerCase();
+  inv.bucketList = inv.vehicles.filter(v => bucketOf(v) === inv.bucket);
+  inv.filtered = inv.bucketList.filter(v => {
+    const text = `${v.year || ''} ${v.make || ''} ${v.model || ''} ${v.trim || ''} ${v.stock_number || ''}`.toLowerCase();
+    const priceOk = !maxPrice || (Number(v.price || 0) > 0 && Number(v.price) <= Number(maxPrice));
+    const bodyOk = body === 'all' || bodyStyle(v) === body;
+    const storeOk = store === 'all' || (v.store || '') === store;
+    const sdOk = !superDuty || isSuperDuty(v);
+    return (!query || text.includes(query)) && priceOk && bodyOk && storeOk && sdOk;
+  });
+  renderInventory();
+}
+
+function renderInventory() {
+  const grid = document.querySelector('#inv-grid');
+  const count = document.querySelector('.count-line');
+  if (!grid) return;
+  if (count) {
+    count.textContent = inv.loaded
+      ? (inv.filtered.length !== inv.bucketList.length
+          ? `${inv.filtered.length} of ${inv.bucketList.length} ${bucketShort(inv.bucket)} vehicles match`
+          : `${inv.bucketList.length} ${bucketShort(inv.bucket)} vehicles`)
+      : 'Loading inventory...';
+  }
+  grid.innerHTML = inv.filtered.map(vehicleCardHTML).join('')
+    || '<p class="empty">No vehicles match those filters. Try clearing the search, or text me what you are after and I will hunt it down.</p>';
+}
+
+function updateBucketCounts() {
+  document.querySelectorAll('[data-bucket-count]').forEach(el => {
+    const n = inv.vehicles.filter(v => bucketOf(v) === el.dataset.bucketCount).length;
+    el.textContent = `${n} vehicles`;
+  });
+}
+
+function markChipsCustom() {
+  document.querySelectorAll('.chip').forEach(c => c.classList.remove('active'));
+}
+
+/* -------------------------------------------------------------------- home */
 function renderHome() {
-  const storeOptions = STORES.map(s => `<option value="${esc(s)}">${esc(s)}</option>`).join('');
   app.innerHTML = `
   ${headerHTML()}
   <section class="hero">
@@ -256,7 +358,7 @@ function renderHome() {
       <p>I'm a salesperson at Springdale Ford — and I can shop the inventory of every Lewis Automotive store for you, all on one site, with my number on every vehicle. No call center, no lead form that vanishes into a system. You get me.</p>
       <div class="cta-row">
         <a class="text" href="${smsHref}">Text me: ${PHONE}</a>
-        <a class="browse" href="#inventory" id="browse-btn">Browse inventory</a>
+        <a class="browse" href="#/inventory" id="browse-btn">Browse inventory</a>
       </div>
       <div class="sig">Jeremy Phillips &bull; Springdale Ford &bull; Northwest Arkansas</div>
     </div>
@@ -264,35 +366,8 @@ function renderHome() {
 
   <div class="search-zone">
     <div class="search-box">
-      <input id="q" type="text" placeholder="What are you looking for? &quot;F-150&quot;, &quot;Bronco&quot;, stock #..." value="${esc(inv.filters.q)}" />
-      <button id="q-btn" type="button">Search</button>
-    </div>
-    <div class="chips" role="group" aria-label="Quick filters">
-      <button class="chip${inv.chip === 'all' ? ' active' : ''}" data-chip="all" type="button">All</button>
-      <button class="chip${inv.chip === 'new' ? ' active' : ''}" data-chip="new" type="button">New</button>
-      <button class="chip${inv.chip === 'used' ? ' active' : ''}" data-chip="used" type="button">Used</button>
-      <button class="chip${inv.chip === 'truck' ? ' active' : ''}" data-chip="truck" type="button">Trucks</button>
-      <button class="chip${inv.chip === 'suv' ? ' active' : ''}" data-chip="suv" type="button">SUVs</button>
-      <button class="chip${inv.chip === 'under30' ? ' active' : ''}" data-chip="under30" type="button">Under $30K</button>
-      <button class="chip${inv.chip === 'superduty' ? ' active' : ''}" data-chip="superduty" type="button">Super Duty</button>
-    </div>
-    <div class="more-filters">
-      <select id="f-condition" aria-label="New or used">
-        <option value="all">New &amp; Used</option>
-        <option value="new">New</option>
-        <option value="used">Used</option>
-      </select>
-      <select id="f-body" aria-label="Body style">
-        <option value="all">All body styles</option>
-        <option value="truck">Trucks</option>
-        <option value="suv">SUVs</option>
-        <option value="car">Cars</option>
-      </select>
-      <select id="f-store" aria-label="Store">
-        <option value="all">All stores</option>
-        ${storeOptions}
-      </select>
-      <input id="f-maxprice" type="number" inputmode="numeric" placeholder="Max price" aria-label="Maximum price" />
+      <input id="q-home" type="text" placeholder="What are you looking for? &quot;F-150&quot;, &quot;Bronco&quot;, stock #..." />
+      <button id="q-home-btn" type="button">Search</button>
     </div>
   </div>
 
@@ -302,9 +377,14 @@ function renderHome() {
     <div class="benefit"><b>Truck tips, free</b><span>I post one thing your truck does that you don't know, every week. That's the whole sales pitch.</span></div>
   </div>
 
-  <h2 class="section" id="inventory">A few from the lot right now</h2>
-  <div class="count-line">Loading inventory...</div>
-  <section class="grid"></section>
+  ${BUCKETS.map(b => `
+  <section class="featured-row">
+    <div class="row-head">
+      <h2>${b.label}</h2>
+      <a class="see-all" href="#/inventory?bucket=${b.id}">${b.seeAll} &rarr;</a>
+    </div>
+    <div class="grid" data-featured="${b.id}"><p class="empty">Loading inventory...</p></div>
+  </section>`).join('')}
 
   <div class="trade-cta">
     <div class="band">
@@ -336,45 +416,101 @@ function renderHome() {
   </section>
   ${footerHTML()}`;
 
+  const qInput = document.querySelector('#q-home');
+  const goSearch = () => {
+    const val = qInput.value.trim();
+    location.hash = '#/inventory' + (val ? `?q=${encodeURIComponent(val)}` : '');
+  };
+  document.querySelector('#q-home-btn').addEventListener('click', goSearch);
+  qInput.addEventListener('keydown', e => { if (e.key === 'Enter') goSearch(); });
+
+  loadVehicles()
+    .then(() => { if (inv.loaded) onVehiclesLoaded(); })
+    .catch(err => {
+      document.querySelectorAll('[data-featured]').forEach(el => {
+        el.innerHTML = `<p class="empty">Inventory is unavailable right now (${esc(err.message)}). Call or text me at ${PHONE} and I will look it up for you.</p>`;
+      });
+    });
+}
+
+/* ---------------------------------------------------------- inventory page */
+function renderInventoryPage(params) {
+  const bucketParam = params.get('bucket');
+  inv.bucket = BUCKETS.some(b => b.id === bucketParam) ? bucketParam : 'newford';
+  inv.chip = 'all';
+  inv.filters = { q: params.get('q') || '', maxPrice: '', body: 'all', store: 'all', superDuty: false };
+
+  const storeOptions = STORES.map(s => `<option value="${esc(s)}">${esc(s)}</option>`).join('');
+  app.innerHTML = `
+  ${headerHTML()}
+  <section class="inv-head">
+    <h1>All inventory</h1>
+    <p>Every vehicle on the ground across Lewis Automotive Group — pick a group, then search and filter inside it.</p>
+  </section>
+
+  <div class="bucket-switch" role="group" aria-label="Inventory groups">
+    ${BUCKETS.map(b => `
+      <button class="bucket-btn${inv.bucket === b.id ? ' active' : ''}" data-bucket="${b.id}" type="button">${b.label}<span class="bucket-count" data-bucket-count="${b.id}">${inv.loaded ? `${inv.vehicles.filter(v => bucketOf(v) === b.id).length} vehicles` : 'Loading...'}</span></button>`).join('')}
+  </div>
+
+  <div class="search-zone">
+    <div class="search-box">
+      <input id="q" type="text" placeholder="What are you looking for? &quot;F-150&quot;, &quot;Bronco&quot;, stock #..." value="${esc(inv.filters.q)}" />
+      <button id="q-btn" type="button">Search</button>
+    </div>
+    <div class="chips" role="group" aria-label="Quick filters">
+      <button class="chip active" data-chip="all" type="button">All</button>
+      <button class="chip" data-chip="truck" type="button">Trucks</button>
+      <button class="chip" data-chip="suv" type="button">SUVs</button>
+      <button class="chip" data-chip="under30" type="button">Under $30K</button>
+      <button class="chip" data-chip="superduty" type="button">Super Duty</button>
+    </div>
+    <div class="more-filters inv-filters">
+      <select id="f-body" aria-label="Body style">
+        <option value="all">All body styles</option>
+        <option value="truck">Trucks</option>
+        <option value="suv">SUVs</option>
+        <option value="car">Cars</option>
+      </select>
+      <select id="f-store" aria-label="Store">
+        <option value="all">All stores</option>
+        ${storeOptions}
+      </select>
+      <input id="f-maxprice" type="number" inputmode="numeric" placeholder="Max price" aria-label="Maximum price" />
+    </div>
+  </div>
+
+  <div class="count-line">Loading inventory...</div>
+  <section class="grid" id="inv-grid"></section>
+  ${footerHTML()}`;
+
+  document.querySelectorAll('.bucket-btn').forEach(btn => btn.addEventListener('click', () => {
+    inv.bucket = btn.dataset.bucket;
+    document.querySelectorAll('.bucket-btn').forEach(b => b.classList.toggle('active', b.dataset.bucket === inv.bucket));
+    applyFilters();
+  }));
+
   const q = document.querySelector('#q');
   q.addEventListener('input', e => { inv.filters.q = e.target.value; applyFilters(); });
   document.querySelector('#q-btn').addEventListener('click', () => {
-    document.querySelector('#inventory').scrollIntoView({ behavior: 'smooth' });
-  });
-  document.querySelector('#browse-btn').addEventListener('click', e => {
-    e.preventDefault();
-    document.querySelector('#inventory').scrollIntoView({ behavior: 'smooth' });
+    inv.filters.q = q.value;
+    applyFilters();
+    document.querySelector('#inv-grid').scrollIntoView({ behavior: 'smooth' });
   });
   document.querySelectorAll('.chip').forEach(c => c.addEventListener('click', () => applyChip(c.dataset.chip)));
-  const cond = document.querySelector('#f-condition');
   const body = document.querySelector('#f-body');
   const store = document.querySelector('#f-store');
   const maxp = document.querySelector('#f-maxprice');
-  cond.value = inv.filters.condition;
-  body.value = inv.filters.body;
-  store.value = inv.filters.store;
-  maxp.value = inv.filters.maxPrice;
-  cond.addEventListener('change', e => { inv.filters.condition = e.target.value; inv.chip = 'custom'; markChipsCustom(); applyFilters(); });
   body.addEventListener('change', e => { inv.filters.body = e.target.value; inv.chip = 'custom'; markChipsCustom(); applyFilters(); });
   store.addEventListener('change', e => { inv.filters.store = e.target.value; applyFilters(); });
   maxp.addEventListener('input', e => { inv.filters.maxPrice = e.target.value; inv.chip = 'custom'; markChipsCustom(); applyFilters(); });
 
   loadVehicles()
-    .then(() => {
-      const n = inv.vehicles.length;
-      const hc = document.querySelector('#hero-count');
-      if (hc) hc.textContent = `${n} vehicles`;
-      const bb = document.querySelector('#browse-btn');
-      if (bb) bb.textContent = `Browse the ${n}`;
-    })
+    .then(() => { if (inv.loaded) onVehiclesLoaded(); })
     .catch(err => {
       const count = document.querySelector('.count-line');
       if (count) count.textContent = `Inventory is unavailable right now (${esc(err.message)}). Call or text me at ${PHONE} and I will look it up for you.`;
     });
-}
-
-function markChipsCustom() {
-  document.querySelectorAll('.chip').forEach(c => c.classList.remove('active'));
 }
 
 /* ----------------------------------------------------------------- trade */
@@ -1046,7 +1182,7 @@ function renderPhotoDone() {
       <p>A real manager appraises every trade, so I'll text you an actual number we can write a check for ${timingPromise()}. If you need me before then, call or text me at ${PHONE}.</p>
       <div class="photo-actions">
         <a class="btn-amber" href="${smsHref}" style="text-align:center;">Text Jeremy</a>
-        <a class="btn-ghost" href="#/" style="text-align:center;">Back to inventory</a>
+        <a class="btn-ghost" href="#/inventory" style="text-align:center;">Back to inventory</a>
       </div>
     </div>
   </div>`;
@@ -1056,22 +1192,23 @@ function renderPhotoDone() {
 function route() {
   const h = location.hash || '#/';
   photoState = null;
-  if (h.startsWith('#/trade/photos')) {
+  const [path, qs] = h.split('?');
+  const params = new URLSearchParams(qs || '');
+  if (path.startsWith('#/trade/photos')) {
     renderPhotoApp();
     window.scrollTo(0, 0);
-  } else if (h.startsWith('#/reviews')) {
+  } else if (path.startsWith('#/reviews')) {
     renderReviews();
     window.scrollTo(0, 0);
-  } else if (h.startsWith('#/trade')) {
+  } else if (path.startsWith('#/trade')) {
     renderTrade();
+    window.scrollTo(0, 0);
+  } else if (path.startsWith('#/inventory') || path === '#inventory') {
+    renderInventoryPage(params);
     window.scrollTo(0, 0);
   } else {
     renderHome();
-    if (h === '#inventory') {
-      setTimeout(() => document.querySelector('#inventory')?.scrollIntoView(), 60);
-    } else {
-      window.scrollTo(0, 0);
-    }
+    window.scrollTo(0, 0);
   }
 }
 

@@ -115,6 +115,31 @@ h2.section { max-width: 1080px; margin: 42px auto 0; padding: 0 20px; font-size:
 .card .details-link { display: block; text-align: center; margin-top: 8px; font-size: 13px; color: var(--muted); }
 .grid .empty { grid-column: 1 / -1; color: var(--muted); padding: 12px 0 24px; }
 
+/* ------------------------------------------------------ featured rows */
+.row-head { max-width: 1080px; margin: 42px auto 0; padding: 0 20px; display: flex; justify-content: space-between; align-items: baseline; gap: 16px; flex-wrap: wrap; }
+.row-head h2 { font-size: 28px; margin: 0; }
+.see-all { font-weight: 700; color: var(--gold); text-decoration: none; font-size: 15px; white-space: nowrap; }
+.see-all:hover { color: var(--gold-dark); text-decoration: underline; }
+
+/* ------------------------------------------------------ inventory page */
+.inv-head { max-width: 1080px; margin: 22px auto 0; padding: 0 20px; }
+.inv-head h1 { font-size: clamp(28px, 4vw, 38px); margin: 0 0 4px; }
+.inv-head p { color: var(--muted); margin: 0; font-size: 15px; line-height: 1.5; }
+.bucket-switch { max-width: 1080px; margin: 20px auto 0; padding: 0 20px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.bucket-btn {
+  border: 2px solid var(--line); background: #fff; border-radius: 12px; padding: 13px 12px;
+  font-family: 'Barlow', Arial, sans-serif; font-weight: 800; font-size: 17px; letter-spacing: -.3px;
+  cursor: pointer; color: var(--ink-soft);
+}
+.bucket-btn .bucket-count { display: block; font-family: Arial, sans-serif; font-weight: 700; font-size: 13px; color: var(--muted); margin-top: 2px; letter-spacing: 0; }
+.bucket-btn:hover { border-color: var(--amber); }
+.bucket-btn.active { border-color: var(--amber); background: #fff8e8; color: var(--ink); }
+.more-filters.inv-filters { grid-template-columns: repeat(3, 1fr); }
+@media (max-width: 760px) {
+  .bucket-switch { grid-template-columns: 1fr; }
+  .more-filters.inv-filters { grid-template-columns: 1fr 1fr; }
+}
+
 /* ------------------------------------------------------------------ tips */
 .tips { max-width: 1180px; margin: 0 auto; padding: 10px 28px 44px; }
 .tips h2 { font-size: 26px; margin-bottom: 6px; }
