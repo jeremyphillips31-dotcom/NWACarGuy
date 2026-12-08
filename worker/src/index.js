@@ -28,8 +28,7 @@ const SOURCES = [
   { site: 'www.springdale-ford.com', condition: 'new', feed: 'shared' },
   { site: 'www.springdale-ford.com', condition: 'used', feed: 'shared' },
   { site: 'www.lewischryslerdodge.com', condition: 'new', feed: 'cdjr' },
-  { site: 'www.lewisfarmington.com', condition: 'new', feed: 'farmington' },
-  { site: 'www.lewisfarmington.com', condition: 'used', feed: 'farmington' }
+  { site: 'www.lewisfarmington.com', condition: 'new', feed: 'farmington' }
 ];
 
 const CDJR_MAKES = ['chrysler', 'dodge', 'jeep', 'ram'];
@@ -41,7 +40,14 @@ const STORES = {
   fayettevilleCdjr: 'Lewis Chrysler Dodge Jeep Ram'
 };
 
+const SELLER_STORES = {
+  springdalefordfd: 'Springdale Ford',
+  lewisfordfd: 'Lewis Ford Fayetteville',
+  lewischryslerdodgecllc: 'Lewis Chrysler Dodge Jeep Ram'
+};
+
 function storeFor(vehicle, feed) {
+  if (vehicle.seller_id && SELLER_STORES[vehicle.seller_id]) return SELLER_STORES[vehicle.seller_id];
   const slug = (vehicle.vehicle_url || '').toLowerCase();
   if (feed === 'farmington' || slug.includes('farmington')) return STORES.farmington;
   if (slug.includes('springdale')) return STORES.springdale;
@@ -61,90 +67,103 @@ function text(html) {
 }
 
 function parseCards(html, source) {
-  // Primary strategy: Dealer.com cards carry the VDP link; split on it.
-  const linkRe = /href="(\/(?:new|used)\/[^"]+?\.htm)"/gi;
-  const marks = [];
-  let m;
-  while ((m = linkRe.exec(html)) !== null) marks.push({ url: m[1], at: m.index });
+  // Primary strategy (calibrated 2026-12-03): Dealer.com SRPs embed a
+  // schema.org CollectionPage JSON-LD block with one Product/Car entry
+  // per vehicle — VIN, stock #, price, photo, mileage, VDP url.
   const vehicles = [];
+  let total = null;
   const seen = new Set();
-  for (let i = 0; i < marks.length; i++) {
-    const start = marks[i].at;
-    const end = i + 1 < marks.length ? marks[i + 1].at : html.length;
-    const chunk = html.slice(Math.max(0, start - 4000), end);
-    const t = text(chunk);
-    const vinMatch = t.match(VIN_RE) || chunk.match(VIN_RE);
-    if (!vinMatch) continue;
-    const vin = vinMatch[0];
-    if (seen.has(vin)) continue;
-    seen.add(vin);
-
-    const titleMatch = t.match(/\b(20\d{2}|19\d{2})\s+([A-Za-z]+(?:\s[A-Za-z]+)?)\s+([A-Za-z0-9][^•|]{0,60})/);
-    const stockMatch = t.match(/Stock\s*#?:?\s*([A-Z0-9]{5,})/i);
-    const milesMatch = t.match(/([\d,]+)\s*miles/i);
-    // Prices: prefer a figure labelled Price; otherwise the last $ figure in the chunk.
-    const priceMatches = [...t.matchAll(/\$([\d,]+)/g)].map(x => Number(x[1].replace(/,/g, ''))).filter(n => n > 1000);
-    const imgMatch = chunk.match(/src="(https:\/\/pictures\.dealer\.com\/[^"]+)"/i)
-      || chunk.match(/data-src="(https:\/\/pictures\.dealer\.com\/[^"]+)"/i);
-
-    let year = null, make = null, model = null, trim = null;
-    if (titleMatch) {
-      year = Number(titleMatch[1]);
-      make = titleMatch[2].trim();
-      const rest = (titleMatch[3] || '').trim();
-      const parts = rest.split(/\s+/);
-      model = parts.shift() || null;
-      trim = parts.join(' ') || null;
+  const blocks = [...html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/gi)].map(x => x[1]);
+  for (const raw of blocks) {
+    let data;
+    try { data = JSON.parse(raw); } catch (e) { continue; }
+    const items = data && data.about && data.about.offers && data.about.offers.itemOffered;
+    if (!Array.isArray(items)) continue;
+    const tm = String(data.description || '').match(/inventory of ([\d,]+) vehicles/i);
+    if (tm) total = Number(tm[1].replace(/,/g, ''));
+    for (const it of items) {
+      const vin = it.vehicleIdentificationNumber;
+      if (!vin || seen.has(vin)) continue;
+      seen.add(vin);
+      const condRaw = String(it.itemCondition || '');
+      const condition = condRaw.includes('Used') ? 'used' : (condRaw.includes('New') ? 'new' : source.condition);
+      const year = it.vehicleModelDate ? Number(it.vehicleModelDate) : null;
+      const make = (it.brand && it.brand.name) || null;
+      const model = it.model || null;
+      // Trim: whatever the name has left after "<New|Used> <year> <make> <model>".
+      let trim = null;
+      if (it.name && year && make && model) {
+        let rest = it.name.replace(/^(New|Used|Certified( Pre-Owned)?)\s+/i, '');
+        rest = rest.replace(new RegExp('^' + year + '\\s+'), '');
+        rest = rest.replace(new RegExp('^' + make.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s+', 'i'), '');
+        rest = rest.replace(new RegExp('^' + model.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*', 'i'), '');
+        trim = rest.trim() || null;
+      }
+      const price = it.offers && it.offers.price ? Number(it.offers.price) : null;
+      const miles = it.mileageFromOdometer && it.mileageFromOdometer.value != null ? Number(it.mileageFromOdometer.value) : null;
+      const sellerId = it.offers && it.offers.seller && it.offers.seller['@id']
+        ? String(it.offers.seller['@id']).split('#').pop() : null;
+      vehicles.push({
+        vin,
+        seller_id: sellerId,
+        stock_number: it.sku || null,
+        condition,
+        source: condition,
+        year, make, model, trim,
+        title: [year, make, model, trim].filter(Boolean).join(' ') || null,
+        price: price && price > 0 ? price : null,
+        mileage: condition === 'new' ? (miles != null ? miles : 0) : miles,
+        photo_url: it.image ? String(it.image).replace(/thumb_/g, '') : null,
+        vehicle_url: it.url || null,
+        is_active: true
+      });
     }
-
-    vehicles.push({
-      vin,
-      stock_number: stockMatch ? stockMatch[1] : null,
-      condition: source.condition,
-      // Live `source` column convention is 'new'/'used' (same as condition),
-      // NOT a store name — the store goes in the `store` column below.
-      source: source.condition,
-      year, make, model, trim,
-      title: [year, make, model, trim].filter(Boolean).join(' ') || null,
-      price: priceMatches.length ? priceMatches[priceMatches.length - 1] : null,
-      mileage: source.condition === 'used' && milesMatch ? Number(milesMatch[1].replace(/,/g, '')) : (source.condition === 'new' ? 0 : null),
-      // Full-size lead photo: strip the `thumb_` prefix Dealer.com puts on
-      // thumbnails so the site hotlinks the full-resolution image.
-      photo_url: imgMatch ? imgMatch[1].replace(/thumb_/g, '') : null,
-      vehicle_url: `https://${source.site}${marks[i].url}`,
-      is_active: true
-    });
   }
   for (const v of vehicles) v.store = storeFor(v, source.feed);
-  return vehicles;
+  return { vehicles, total };
 }
 
 async function fetchSource(source) {
   const all = [];
-  for (let page = 0; page < MAX_PAGES_PER_SOURCE; page++) {
+  let error = null;
+  let expectedPages = MAX_PAGES_PER_SOURCE;
+  for (let page = 0; page < expectedPages; page++) {
     const url = `https://${source.site}/${source.condition}-inventory/index.htm?start=${page * PAGE_SIZE}`;
-    const res = await fetch(url, {
-      headers: { 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36' }
-    });
-    if (!res.ok) throw new Error(`Fetch failed ${res.status} for ${url}`);
-    const html = await res.text();
-    const cards = parseCards(html, source);
-    if (!cards.length) break;
-    all.push(...cards);
-    if (cards.length < PAGE_SIZE) break;
+    let res;
+    try {
+      res = await fetch(url, {
+        headers: { 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36', 'Accept': 'text/html,application/xhtml+xml', 'Accept-Language': 'en-US,en;q=0.9' }
+      });
+    } catch (e) {
+      error = `fetch threw: ${e.message}`;
+      break;
+    }
+    if (!res.ok) { error = `HTTP ${res.status}`; break; }
+    let html = await res.text();
+    let parsed = parseCards(html, source);
+    if (!parsed.vehicles.length && page > 0) {
+      // Intermittent bot-stub page: retry this page once before giving up.
+      const res2 = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36', 'Accept': 'text/html,application/xhtml+xml', 'Accept-Language': 'en-US,en;q=0.9' } });
+      if (res2.ok) { html = await res2.text(); parsed = parseCards(html, source); }
+    }
+    if (parsed.total != null) expectedPages = Math.min(MAX_PAGES_PER_SOURCE, Math.ceil(parsed.total / PAGE_SIZE));
+    if (!parsed.vehicles.length) break;
+    const fresh = parsed.vehicles.filter(v => !all.some(a => a.vin === v.vin));
+    if (!fresh.length) break; // page repeated — end of feed
+    all.push(...parsed.vehicles);
   }
-  return all;
+  return { vehicles: all, error };
 }
 
 async function supabaseUpsert(env, vehicles) {
-  const url = `${env.SUPABASE_URL}/rest/v1/vehicles?on_conflict=vin`;
+  const url = `${(env.SUPABASE_URL || '').trim()}/rest/v1/vehicles?on_conflict=vin`;
   for (let i = 0; i < vehicles.length; i += 100) {
     const batch = vehicles.slice(i, i + 100).map(v => ({ ...v, updated_at: new Date().toISOString() }));
     const res = await fetch(url, {
       method: 'POST',
       headers: {
-        apikey: env.SUPABASE_SERVICE_ROLE_KEY,
-        Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
+        apikey: (env.SUPABASE_SERVICE_ROLE_KEY || '').trim(),
+        Authorization: `Bearer ${(env.SUPABASE_SERVICE_ROLE_KEY || '').trim()}`,
         'Content-Type': 'application/json',
         Prefer: 'resolution=merge-duplicates'
       },
@@ -154,61 +173,120 @@ async function supabaseUpsert(env, vehicles) {
   }
 }
 
-async function deactivateStale(env, seenVins) {
-  // Anything still active but not seen in this run is gone (sold/removed).
-  const res = await fetch(`${env.SUPABASE_URL}/rest/v1/vehicles?select=vin&is_active=eq.true&limit=5000`, {
-    headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}` }
+async function deactivateStale(env) {
+  // Anything active but not refreshed by an upsert in 13 hours is gone
+  // (sold/removed). Imports run every 6 hours, so a live vehicle is
+  // never more than ~6h stale; 13h gives a full missed cycle of slack.
+  const key = (env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  const base = (env.SUPABASE_URL || '').trim();
+  const cutoff = new Date(Date.now() - 13 * 3600 * 1000).toISOString();
+  const patch = await fetch(`${base}/rest/v1/vehicles?is_active=eq.true&updated_at=lt.${cutoff}`, {
+    method: 'PATCH',
+    headers: {
+      apikey: key,
+      Authorization: `Bearer ${key}`,
+      'Content-Type': 'application/json',
+      Prefer: 'return=representation'
+    },
+    body: JSON.stringify({ is_active: false })
   });
-  if (!res.ok) throw new Error(`Supabase read failed ${res.status}`);
-  const rows = await res.json();
-  const stale = rows.map(r => r.vin).filter(vin => !seenVins.has(vin));
-  for (let i = 0; i < stale.length; i += 100) {
-    const batch = stale.slice(i, i + 100);
-    const patch = await fetch(`${env.SUPABASE_URL}/rest/v1/vehicles?vin=in.(${batch.join(',')})`, {
-      method: 'PATCH',
-      headers: {
-        apikey: env.SUPABASE_SERVICE_ROLE_KEY,
-        Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({ is_active: false })
-    });
-    if (!patch.ok) throw new Error(`Supabase deactivate failed ${patch.status}`);
-  }
-  return stale.length;
+  if (!patch.ok) throw new Error(`Supabase deactivate failed ${patch.status}: ${await patch.text()}`);
+  const rows = await patch.json();
+  return rows.length;
 }
 
-async function runImport(env) {
+async function runImport(env, subset) {
   const all = [];
   const perSource = {};
-  for (const source of SOURCES) {
-    const vehicles = await fetchSource(source);
+  const errors = {};
+  const sources = subset ? SOURCES.filter(s => subset.includes(`${s.site}/${s.condition}`)) : SOURCES;
+  for (const source of sources) {
+    const { vehicles, error } = await fetchSource(source);
     perSource[`${source.site}/${source.condition}`] = vehicles.length;
+    if (error) errors[`${source.site}/${source.condition}`] = error;
     all.push(...vehicles);
   }
   const byVin = new Map();
   for (const v of all) byVin.set(v.vin, v);
   const vehicles = [...byVin.values()];
+  if (!vehicles.length) {
+    // Safety: a run that fetched nothing must NEVER deactivate the
+    // existing inventory (that would blank the site on a blocked run).
+    return { imported: 0, perSource, errors, note: 'no vehicles fetched' };
+  }
+  const unknownSellers = [...new Set(vehicles.filter(v => v.seller_id && !SELLER_STORES[v.seller_id]).map(v => v.seller_id))];
+  for (const v of vehicles) delete v.seller_id;
   await supabaseUpsert(env, vehicles);
-  const deactivated = await deactivateStale(env, new Set(vehicles.map(v => v.vin)));
-  return { imported: vehicles.length, deactivated, perSource };
+  return { imported: vehicles.length, perSource, errors, unknownSellers };
 }
 
+// Free-plan Workers allow 50 subrequests per invocation, so the import
+// runs in parts (one cron expression each) instead of one giant sweep.
+const PARTS = {
+  'shared-new': ['www.springdale-ford.com/new'],
+  'shared-used': ['www.springdale-ford.com/used'],
+  'cdjr': ['www.lewischryslerdodge.com/new'],
+  'farmington': ['www.lewisfarmington.com/new']
+};
+const CRON_PARTS = {
+  '15 */6 * * *': 'shared-new',
+  '27 */6 * * *': 'shared-used',
+  '39 */6 * * *': 'cdjr',
+  '47 */6 * * *': 'farmington',
+  '55 */6 * * *': 'deactivate'
+};
+
 function authorized(request, env) {
-  return env.IMPORT_SECRET && request.headers.get('x-import-secret') === env.IMPORT_SECRET;
+  return env.IMPORT_SECRET && request.headers.get('x-import-secret') === env.IMPORT_SECRET.trim();
 }
 
 export default {
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(runImport(env).then(r => console.log('Import complete', JSON.stringify(r))));
+    const part = CRON_PARTS[event.cron];
+    if (part === 'deactivate') {
+      ctx.waitUntil(deactivateStale(env).then(n => console.log('Deactivated stale', n)));
+    } else if (part) {
+      ctx.waitUntil(runImport(env, PARTS[part]).then(r => console.log('Import complete', part, JSON.stringify(r))));
+    }
   },
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname === '/health') return new Response('ok');
+    if (request.method === 'GET' && url.pathname === '/debug-srp') {
+      if (!authorized(request, env)) return new Response('unauthorized', { status: 401 });
+      const target = url.searchParams.get('u') || 'https://www.springdale-ford.com/new-inventory/index.htm?start=0';
+      if (url.searchParams.get('mode') === 'ld') {
+        const r2 = await fetch(target, { headers: { 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36', 'Accept': 'text/html,application/xhtml+xml', 'Accept-Language': 'en-US,en;q=0.9' } });
+        const h2 = await r2.text();
+        const blocks = [...h2.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/gi)].map(x => x[1]);
+        const coll = blocks.find(b => b.includes('CollectionPage')) || '';
+        if (url.searchParams.get('diag') === '1') return Response.json({ blocks: blocks.length, lens: blocks.map(b => b.length), hasCP: blocks.map(b => b.includes('CollectionPage')), h2len: h2.length });
+        if (url.searchParams.get('diag') === 'parse') { const cards = parseCards(h2, { site: 'www.springdale-ford.com', condition: 'new', feed: 'shared' }); return Response.json({ parsed: cards.vehicles.length, total: cards.total, sample: cards.vehicles[0] || null }); }
+        return new Response(coll, { headers: { 'Content-Type': 'text/plain' } });
+      }
+      const res = await fetch(target, { headers: { 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36', 'Accept': 'text/html,application/xhtml+xml', 'Accept-Language': 'en-US,en;q=0.9' } });
+      const html = await res.text();
+      const hrefs = [...html.matchAll(/href="([^"]+)"/gi)].map(x => x[1]).filter(h => /inventory|vehicle|\.htm/i.test(h)).slice(0, 40);
+      const vins = [...new Set([...html.matchAll(/\b[A-HJ-NPR-Z0-9]{17}\b/g)].map(x => x[0]))];
+      const firstVinAt = vins.length ? html.indexOf(vins[0]) : -1;
+      const aroundVin = firstVinAt >= 0 ? html.slice(Math.max(0, firstVinAt - 1600), firstVinAt + 500) : null;
+      const cardHrefs = [...new Set([...html.matchAll(/href="([^"]+)"/gi)].map(x => x[1]).filter(h => /\/(new|used)\/[A-Za-z]/.test(h)))].slice(0, 15);
+      const picAt = html.indexOf('pictures.dealer.com');
+      return Response.json({ status: res.status, length: html.length, vinCount: vins.length, vinSample: vins.slice(0, 3), cardHrefs, aroundPic: picAt >= 0 ? html.slice(Math.max(0, picAt - 700), picAt + 300) : null, aroundVin });
+    }
     if (request.method === 'POST' && url.pathname === '/import') {
       if (!authorized(request, env)) return new Response('unauthorized', { status: 401 });
-      const result = await runImport(env);
-      return Response.json(result);
+      try {
+        const part = url.searchParams.get('part');
+        if (part === 'deactivate') {
+          const n = await deactivateStale(env);
+          return Response.json({ deactivated: n });
+        }
+        const result = await runImport(env, part ? PARTS[part] : undefined);
+        return Response.json(result);
+      } catch (e) {
+        return Response.json({ error: String(e && e.message || e) }, { status: 500 });
+      }
     }
     if (request.method === 'POST' && url.pathname === '/push') {
       if (!authorized(request, env)) return new Response('unauthorized', { status: 401 });
