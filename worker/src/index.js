@@ -599,11 +599,27 @@ async function enrichPart(env, part) {
 
 async function deactivateStale(env) {
   // Anything active but not refreshed by an upsert in 13 hours is gone
-  // (sold/removed). Imports run every 6 hours, so a live vehicle is
-  // never more than ~6h stale; 13h gives a full missed cycle of slack.
+  // (sold/removed) — but ONLY when a real refresh has actually landed
+  // inside that window. Inventory no longer imports on a fixed schedule;
+  // it refreshes when the browser collector runs, which may skip days.
+  // Fail-safe gate: count vehicles refreshed within the window first.
+  // If fewer than 400 are fresh, no full refresh has landed recently,
+  // so patch NOTHING — otherwise a skipped day would deactivate the
+  // entire site 13 hours later.
   const key = (env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
   const base = (env.SUPABASE_URL || '').trim();
   const cutoff = new Date(Date.now() - 13 * 3600 * 1000).toISOString();
+  const countRes = await fetch(`${base}/rest/v1/vehicles?is_active=eq.true&updated_at=gte.${cutoff}`, {
+    method: 'HEAD',
+    headers: {
+      apikey: key,
+      Authorization: `Bearer ${key}`,
+      Prefer: 'count=exact'
+    }
+  });
+  if (!countRes.ok) throw new Error(`Supabase freshness count failed ${countRes.status}`);
+  const freshCount = parseInt((countRes.headers.get('content-range') || '').split('/')[1], 10) || 0;
+  if (freshCount < 400) return 0;
   const patch = await fetch(`${base}/rest/v1/vehicles?is_active=eq.true&updated_at=lt.${cutoff}`, {
     method: 'PATCH',
     headers: {
