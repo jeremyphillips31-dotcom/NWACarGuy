@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>NWA Car Guy — Inventory Collector</title>
+<style>
+  body { font-family: -apple-system, Helvetica, Arial, sans-serif; margin: 2rem auto; max-width: 44rem; padding: 0 1rem; color: #1a1a1a; }
+  h1 { font-size: 1.3rem; }
+  #log { background: #111; color: #eee; font: 12.5px/1.6 Menlo, Consolas, monospace; padding: 1rem; border-radius: 8px; min-height: 12rem; white-space: pre-wrap; }
+  .err { color: #ff8080; }
+  .ok { color: #9fd89f; }
+  .warn { color: #ffb060; }
+</style>
+<!-- Load the shared collector core without auto-running it; this
+     page drives it through the API for ALL sources at once. -->
+<script>window.__NWA_COLLECTOR_NO_AUTORUN__ = true;</script>
+<script src="collector.js"></script>
+</head>
+<body>
+<h1>NWA Car Guy — inventory collector</h1>
+<p>Collecting every Lewis Automotive source and pushing it to nwacarguy.com. Keep this tab open until it says DONE — you can close it after.</p>
+<div id="log">Starting…</div>
+<script src="collector-page.js"></script>
+</body>
+</html>

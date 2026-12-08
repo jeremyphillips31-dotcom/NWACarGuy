@@ -1,0 +1,1 @@
+{"dependencies":{"playwright":"^1.49.0"},"description":"Nightly Mac runner for the nwacarguy.com inventory collector (Playwright drives Chrome; the shared collector core does the work in page context).","name":"nwacarguy-collector-runner","private":true,"type":"module"}

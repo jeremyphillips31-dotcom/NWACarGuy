@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  NWA Car Guy inventory collector — nightly launchd agent.
+
+  BEFORE LOADING: the paths below assume the collector folder lives at
+      /Users/jeremy/nwacarguy/collector
+  If you put it somewhere else, change the three paths to match
+  (run.sh, and the two collector.log paths).
+
+  Install:
+      cp com.nwacarguy.collector.plist ~/Library/LaunchAgents/
+      launchctl load ~/Library/LaunchAgents/com.nwacarguy.collector.plist
+  Remove:
+      launchctl unload ~/Library/LaunchAgents/com.nwacarguy.collector.plist
+
+  Runs at 02:30 local time. If the Mac is asleep at 02:30, launchd
+  runs the job as soon as it wakes — the run is never skipped, just
+  late.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.nwacarguy.collector</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>/Users/jeremy/nwacarguy/collector/mac-runner/run.sh</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>2</integer>
+    <key>Minute</key>
+    <integer>30</integer>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>/Users/jeremy/nwacarguy/collector/mac-runner/collector.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/jeremy/nwacarguy/collector/mac-runner/collector.log</string>
+  <key>RunAtLoad</key>
+  <false/>
+</dict>
+</plist>
