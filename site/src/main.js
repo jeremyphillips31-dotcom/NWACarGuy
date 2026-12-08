@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
 import './styles.css';
+import reviewsData from './reviews.json';
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
@@ -73,6 +74,7 @@ function headerHTML() {
     <div class="header-actions">
       <nav class="header-nav">
         <a href="#/">Inventory</a>
+        <a href="#/reviews">Reviews</a>
         <a href="#/trade">What's my trade worth?</a>
         <a href="${smsHref}">Text Jeremy</a>
       </nav>
@@ -88,6 +90,47 @@ function footerHTML() {
     <div>Jeremy Phillips &bull; Springdale, Arkansas &bull; Call / Text ${PHONE}</div>
     <p class="fine">Pricing, availability, equipment, and mileage should be verified before purchase. Inventory is shared across Lewis Automotive Group stores. This site is operated by Jeremy Phillips as an inventory and lead tool.</p>
   </footer>`;
+}
+
+/* --------------------------------------------------------------- reviews */
+// Google reviews of Springdale Ford that mention Jeremy by name, pulled
+// verbatim into src/reviews.json. They are reviews of the dealership that
+// name Jeremy — never presented as reviews of this website.
+const FEATURED_REVIEWERS = ['Megan Lauer', 'Edgar Cabrera', 'Dave Grover', 'Lee Taylor'];
+
+function starsHTML(n) {
+  return `<span class="stars" role="img" aria-label="${n} out of 5 stars"><span class="stars-full">${'★'.repeat(n)}</span><span class="stars-empty">${'☆'.repeat(5 - n)}</span></span>`;
+}
+
+function reviewCardHTML(r) {
+  return `
+    <article class="review-card">
+      <div class="review-top">${starsHTML(r.stars)}<span class="review-date">${esc(r.date)}</span></div>
+      <p class="review-text">${esc(r.text)}</p>
+      <div class="review-name">${esc(r.name)}</div>
+      <div class="review-source">Google review of Springdale Ford</div>
+    </article>`;
+}
+
+function featuredReviews() {
+  return FEATURED_REVIEWERS
+    .map(name => reviewsData.reviews.find(r => r.name === name))
+    .filter(Boolean);
+}
+
+function renderReviews() {
+  const fiveStar = reviewsData.reviews.filter(r => r.stars === 5).length;
+  app.innerHTML = `
+  ${headerHTML()}
+  <section class="page-head">
+    <h1>What customers say about Jeremy</h1>
+    <p>Every review below is a Google review of <strong>Springdale Ford</strong> that mentions Jeremy by name — shown word for word, exactly as it appears on Google. Springdale Ford is rated ${reviewsData.googleRating} stars across ${reviewsData.googleReviewCount.toLocaleString()} Google reviews, and ${reviewsData.jeremyReviewCount} of them name Jeremy. ${fiveStar} of those ${reviewsData.jeremyReviewCount} are five stars.</p>
+  </section>
+  <section class="reviews-list">
+    ${reviewsData.reviews.map(reviewCardHTML).join('')}
+  </section>
+  <p class="reviews-note">Reviews collected from Google on December 7, 2026. They are reviews of Springdale Ford, the dealership where Jeremy works — not reviews of this website.</p>
+  ${footerHTML()}`;
 }
 
 /* ------------------------------------------------------------------ home */
@@ -272,6 +315,15 @@ function renderHome() {
       <a class="btn-amber" href="#/trade">Get my trade value</a>
     </div>
   </div>
+
+  <section class="reviews-home">
+    <h2>${reviewsData.jeremyReviewCount} customers name Jeremy in their Google review</h2>
+    <p class="lede">Springdale Ford is rated ${reviewsData.googleRating} stars across ${reviewsData.googleReviewCount.toLocaleString()} Google reviews. These are the ones that mention me by name — word for word, straight from Google.</p>
+    <div class="reviews-grid">
+      ${featuredReviews().map(reviewCardHTML).join('')}
+    </div>
+    <a class="btn-dark reviews-all" href="#/reviews">Read all ${reviewsData.jeremyReviewCount} reviews</a>
+  </section>
 
   <section class="tips">
     <h2>The same guy from the videos</h2>
@@ -1006,6 +1058,9 @@ function route() {
   photoState = null;
   if (h.startsWith('#/trade/photos')) {
     renderPhotoApp();
+    window.scrollTo(0, 0);
+  } else if (h.startsWith('#/reviews')) {
+    renderReviews();
     window.scrollTo(0, 0);
   } else if (h.startsWith('#/trade')) {
     renderTrade();
