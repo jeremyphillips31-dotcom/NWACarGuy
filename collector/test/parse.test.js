@@ -277,6 +277,40 @@ assert.strictEqual(rowC.mileage, 0);
 // --- No VIN -> no row. ---
 assert.strictEqual(normalizeDdcItem({ make: 'Ford', model: 'F-150' }, ddcSourceNew), null, 'item without a VIN maps to null');
 
+// --- Item D: used mileage arrives only as an attribute display
+// string with a thousands separator; it must be emitted as an int. ---
+const ddcSourceUsed = { site: 'www.springdale-ford.com', condition: 'used', feed: 'shared' };
+const itemD = {
+  vin: '1FTFW1E84MFA40004',
+  stockNumber: 'MFA40004',
+  type: 'Used',
+  year: 2021,
+  make: 'Ford',
+  model: 'F-150',
+  attributes: [
+    { name: 'mileage', displayValue: '12,345' }
+  ]
+};
+const rowD = normalizeDdcItem(itemD, ddcSourceUsed);
+assert.strictEqual(rowD.condition, 'used');
+assert.strictEqual(rowD.mileage, 12345, 'formatted attribute mileage is emitted as an integer');
+
+// --- Item E: an unparseable used mileage must become null, never the
+// raw string (which would poison the integer column on upsert). ---
+const itemE = {
+  vin: '1FTFW1E84MFA50005',
+  stockNumber: 'MFA50005',
+  type: 'Used',
+  year: 2020,
+  make: 'Ford',
+  model: 'F-150',
+  attributes: [
+    { name: 'mileage', displayValue: 'Unknown' }
+  ]
+};
+const rowE = normalizeDdcItem(itemE, ddcSourceUsed);
+assert.strictEqual(rowE.mileage, null, 'unparseable used mileage is emitted as null');
+
 // --- buildDdcBody: June's shape, springdale constants. ---
 const springdaleCfg = DDC_SITE_CONFIGS['www.springdale-ford.com'];
 const bodyNew = buildDdcBody(springdaleCfg, 'new', 0);
@@ -308,3 +342,4 @@ console.log('  vehicle 3:', v3.title, '| $' + v3.price, '|', v3.store);
 console.log('  DDC item A:', rowA.title, '| $' + rowA.price, '|', rowA.store, '| photos:', rowA.photos.length, '| features:', rowA.features.length);
 console.log('  DDC item B:', rowB.title, '| price', rowB.price, '|', rowB.store);
 console.log('  DDC item C:', rowC.title, '| store via accountName:', rowC.store);
+console.log('  DDC item D mileage:', rowD.mileage, '| DDC item E mileage:', rowE.mileage);

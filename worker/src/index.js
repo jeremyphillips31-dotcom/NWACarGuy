@@ -108,12 +108,29 @@ function sanePrice(price, condition) {
 // the /push fallback path store clean names and sane prices. The price
 // is only touched when the row actually carries one — enrichment rows
 // (vin + detail fields only) must never null out a stored price.
+function coerceFormattedInteger(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? Math.round(value) : undefined;
+  if (typeof value !== 'string') return undefined;
+  const match = value.replace(/[,\s]/g, '').match(/^[+-]?\d+(?:\.\d+)?/);
+  if (!match) return undefined;
+  const parsed = Number(match[0]);
+  return Number.isFinite(parsed) ? Math.round(parsed) : undefined;
+}
+
 function cleanVehicle(v) {
   const out = { ...v };
   for (const f of ['make', 'model', 'trim', 'title']) {
     if (typeof out[f] === 'string') out[f] = decodeEntities(out[f]);
   }
   if ('price' in out) out.price = sanePrice(out.price, (out.condition || '').toLowerCase());
+  if ('year' in out) {
+    const year = coerceFormattedInteger(out.year);
+    if (year !== undefined) out.year = year;
+  }
+  if ('mileage' in out) {
+    const mileage = coerceFormattedInteger(out.mileage);
+    out.mileage = mileage === undefined ? null : mileage;
+  }
   return out;
 }
 
@@ -206,22 +223,48 @@ async function fetchSource(source) {
   return { vehicles: all, error };
 }
 
-async function supabaseUpsert(env, vehicles) {
+async function postVehicleBatch(env, batch) {
   const url = `${(env.SUPABASE_URL || '').trim()}/rest/v1/vehicles?on_conflict=vin`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      apikey: (env.SUPABASE_SERVICE_ROLE_KEY || '').trim(),
+      Authorization: `Bearer ${(env.SUPABASE_SERVICE_ROLE_KEY || '').trim()}`,
+      'Content-Type': 'application/json',
+      Prefer: 'resolution=merge-duplicates'
+    },
+    body: JSON.stringify(batch)
+  });
+  if (!res.ok) throw new Error(`Supabase upsert failed ${res.status}: ${await res.text()}`);
+}
+
+async function supabaseUpsert(env, vehicles) {
+  let pushed = 0;
+  const failed = [];
   for (let i = 0; i < vehicles.length; i += 100) {
     const batch = vehicles.slice(i, i + 100).map(v => ({ ...cleanVehicle(v), updated_at: new Date().toISOString() }));
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        apikey: (env.SUPABASE_SERVICE_ROLE_KEY || '').trim(),
-        Authorization: `Bearer ${(env.SUPABASE_SERVICE_ROLE_KEY || '').trim()}`,
-        'Content-Type': 'application/json',
-        Prefer: 'resolution=merge-duplicates'
-      },
-      body: JSON.stringify(batch)
-    });
-    if (!res.ok) throw new Error(`Supabase upsert failed ${res.status}: ${await res.text()}`);
+    try {
+      await postVehicleBatch(env, batch);
+      pushed += batch.length;
+    } catch (chunkError) {
+      if (batch.length === 1) {
+        failed.push({ vin: batch[0].vin || null, error: String(chunkError && chunkError.message || chunkError).slice(0, 200) });
+        continue;
+      }
+      // A malformed row can make PostgREST reject the entire chunk.
+      // Isolate it so its batch-mates still land, and report the VINs
+      // that could not be written.
+      for (const row of batch) {
+        try {
+          await postVehicleBatch(env, [row]);
+          pushed += 1;
+        } catch (rowError) {
+          failed.push({ vin: row.vin || null, error: String(rowError && rowError.message || rowError).slice(0, 200) });
+        }
+      }
+    }
   }
+  return { pushed, failed };
 }
 
 /* ------------------------------------------------------------ enrichment
@@ -675,11 +718,17 @@ export default {
     }
     if (request.method === 'POST' && url.pathname === '/push') {
       const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'x-import-secret, content-type' };
-      if (!authorized(request, env)) return new Response('unauthorized', { status: 401, headers: cors });
-      const vehicles = await request.json();
-      if (!Array.isArray(vehicles) || !vehicles.length) return new Response('expected a non-empty JSON array', { status: 400, headers: cors });
-      await supabaseUpsert(env, vehicles.map(v => ({ is_active: true, ...v, store: v.store || storeFor(v) })));
-      return Response.json({ pushed: vehicles.length }, { headers: cors });
+      try {
+        if (!authorized(request, env)) return Response.json({ error: 'unauthorized' }, { status: 401, headers: cors });
+        const vehicles = await request.json();
+        if (!Array.isArray(vehicles) || !vehicles.length) {
+          return Response.json({ error: 'expected a non-empty JSON array' }, { status: 400, headers: cors });
+        }
+        const result = await supabaseUpsert(env, vehicles.map(v => ({ is_active: true, ...v, store: v.store || storeFor(v) })));
+        return Response.json(result, { headers: cors });
+      } catch (e) {
+        return Response.json({ error: String(e && e.message || e).slice(0, 200) }, { status: 500, headers: cors });
+      }
     }
     return new Response('not found', { status: 404 });
   }

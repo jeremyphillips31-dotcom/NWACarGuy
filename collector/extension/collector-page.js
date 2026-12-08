@@ -22,20 +22,30 @@
       var a = evt.api || {};
       line('  inventory via: ' + (a.mode || 'unknown') + (a.totalCount != null ? ' — ' + a.totalCount + ' vehicles listed' : '') + (a.note ? ' — ' + a.note : ''), a.mode === 'ddc' ? 'ok' : 'warn');
     } else if (evt.type === 'push') {
-      if (evt.ok) line('  pushed batch ' + evt.batch + '/' + evt.batches + ' (' + evt.count + ' vehicles) ✓');
-      else line('  BATCH ' + evt.batch + '/' + evt.batches + ' FAILED (' + evt.error + ') — ' + evt.count + ' vehicles NOT pushed', 'err');
+      if (evt.ok) {
+        line('  pushed batch ' + evt.batch + '/' + evt.batches + ' (' + evt.count + ' vehicles) ✓');
+        if (evt.rejected && evt.rejected.length) {
+          var firstPushRejection = evt.rejected[0];
+          line('  ' + evt.rejected.length + ' rejected (first: ' + (firstPushRejection.vin || 'unknown VIN') + ' — ' + firstPushRejection.error + ')', 'warn');
+        }
+      } else line('  BATCH ' + evt.batch + '/' + evt.batches + ' FAILED (' + evt.error + ') — ' + evt.count + ' vehicles NOT pushed', 'err');
     } else if (evt.type === 'source-done') {
       var e = evt.entry;
       if (e.error) line('  stopped early: ' + e.error, 'warn');
-      line('  collected ' + e.collected + ', pushed ' + e.pushed + (e.failures.length ? ' — ' + e.failures.length + ' batch(es) failed' : ''), e.failures.length ? 'err' : 'ok');
+      var rejectedNote = '';
+      if (e.rejected && e.rejected.length) {
+        var firstRejection = e.rejected[0];
+        rejectedNote = ' — ' + e.rejected.length + ' rejected (first: ' + (firstRejection.vin || 'unknown VIN') + ' — ' + firstRejection.error + ')';
+      }
+      line('  collected ' + e.collected + ', pushed ' + e.pushed + rejectedNote + (e.failures.length ? ' — ' + e.failures.length + ' batch(es) failed' : ''), e.failures.length || (e.rejected && e.rejected.length) ? 'err' : 'ok');
     }
   }
   window.addEventListener('DOMContentLoaded', async function () {
     logEl.textContent = '';
     try {
       var summary = await window.NWACollector.runSources(window.NWACollector.ALL_SOURCES, progress);
-      if (summary.failures.length) {
-        line('DONE WITH ERRORS — collected ' + summary.totalCollected + ', pushed ' + summary.totalPushed + '. Some batches failed; see the red lines above.', 'err');
+      if (summary.failures.length || (summary.rejected && summary.rejected.length)) {
+        line('DONE WITH ERRORS — collected ' + summary.totalCollected + ', pushed ' + summary.totalPushed + (summary.totalRejected ? ', ' + summary.totalRejected + ' rejected' : '') + '. See the lines above for details.', 'err');
       } else {
         line('DONE — collected ' + summary.totalCollected + ', pushed ' + summary.totalPushed + ' vehicles to nwacarguy.com ✓', 'ok');
       }

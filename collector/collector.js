@@ -459,10 +459,10 @@
       stock_number: cleanText(ddcValue(item.stockNumber || item.stock || getDdcAttribute(item, 'stockNumber'))),
       condition: condition,
       source: condition,
-      year: year, make: make, model: model, trim: trim,
+      year: toInt(year), make: make, model: model, trim: trim,
       title: title,
       price: price,
-      mileage: condition === 'new' ? (miles != null ? miles : 0) : miles,
+      mileage: condition === 'new' ? (miles != null ? toInt(miles) : 0) : toInt(miles),
       photo_url: photoUrl,
       vehicle_url: vehicleUrl,
       is_active: true
@@ -791,12 +791,14 @@
   async function pushVehicles(vehicles, progress) {
     var pushed = 0;
     var failures = [];
+    var rejected = [];
     var batches = Math.ceil(vehicles.length / BATCH_SIZE);
     for (var i = 0; i < vehicles.length; i += BATCH_SIZE) {
       var batchNo = i / BATCH_SIZE + 1;
       var batch = vehicles.slice(i, i + BATCH_SIZE).map(toPushRow);
       var ok = false;
       var detail = '';
+      var batchRejected = [];
       for (var attempt = 0; attempt < 2 && !ok; attempt++) {
         try {
           var res = await fetch(PUSH_URL, {
@@ -806,7 +808,14 @@
           });
           if (res.ok) {
             var j = await res.json().catch(function () { return {}; });
-            pushed += (typeof j.pushed === 'number' ? j.pushed : batch.length);
+            batchRejected = Array.isArray(j.failed) ? j.failed.map(function (f) {
+              return {
+                vin: f && f.vin ? String(f.vin) : null,
+                error: String(f && f.error || 'rejected by the importer').slice(0, 200)
+              };
+            }) : [];
+            rejected = rejected.concat(batchRejected);
+            pushed += (typeof j.pushed === 'number' ? j.pushed : batch.length - batchRejected.length);
             ok = true;
           } else {
             detail = 'HTTP ' + res.status;
@@ -816,9 +825,12 @@
         }
       }
       if (!ok) failures.push({ batch: batchNo, count: batch.length, error: detail });
-      if (progress) progress({ type: 'push', batch: batchNo, batches: batches, ok: ok, count: batch.length, error: detail });
+      if (progress) progress({
+        type: 'push', batch: batchNo, batches: batches, ok: ok, count: batch.length,
+        error: detail, rejected: batchRejected, rejectedCount: batchRejected.length
+      });
     }
-    return { pushed: pushed, failures: failures };
+    return { pushed: pushed, failures: failures, rejected: rejected };
   }
 
   /* ------------------------------------------------------------------
@@ -826,7 +838,7 @@
      Returns a summary object (also what the Mac runner logs).
      ------------------------------------------------------------------ */
   async function runSources(sources, progress) {
-    var summary = { sources: [], totalCollected: 0, totalPushed: 0, failures: [] };
+    var summary = { sources: [], totalCollected: 0, totalPushed: 0, totalRejected: 0, failures: [], rejected: [] };
     for (var s = 0; s < sources.length; s++) {
       var source = sources[s];
       if (progress) progress({ type: 'source-start', source: source });
@@ -836,6 +848,7 @@
         label: source.label || source.site + ' ' + source.condition,
         collected: collected.vehicles.length,
         pushed: 0,
+        rejected: [],
         error: collected.error || null,
         failures: [],
         api: collected.api || null
@@ -845,9 +858,14 @@
         var res = await pushVehicles(collected.vehicles, progress);
         entry.pushed = res.pushed;
         entry.failures = res.failures;
+        entry.rejected = res.rejected || [];
         summary.failures = summary.failures.concat(res.failures.map(function (f) {
           return { source: entry.source, batch: f.batch, count: f.count, error: f.error };
         }));
+        summary.rejected = summary.rejected.concat(entry.rejected.map(function (f) {
+          return { source: entry.source, vin: f.vin, error: f.error };
+        }));
+        summary.totalRejected += entry.rejected.length;
       }
       summary.sources.push(entry);
       summary.totalCollected += entry.collected;
@@ -862,7 +880,7 @@
     var host = (typeof location !== 'undefined' && location.hostname) || '';
     var sources = SOURCES_BY_HOST[host];
     if (!sources) {
-      return { error: 'This is not a supported dealer site (' + (host || 'unknown host') + '). Open one of: ' + Object.keys(SOURCES_BY_HOST).join(', '), sources: [], totalCollected: 0, totalPushed: 0, failures: [] };
+      return { error: 'This is not a supported dealer site (' + (host || 'unknown host') + '). Open one of: ' + Object.keys(SOURCES_BY_HOST).join(', '), sources: [], totalCollected: 0, totalPushed: 0, totalRejected: 0, failures: [], rejected: [] };
     }
     return runSources(sources, progress);
   }
@@ -911,12 +929,22 @@
         var a = evt.api || {};
         ui.line('  inventory via: ' + (a.mode || 'unknown') + (a.totalCount != null ? ' — ' + a.totalCount + ' vehicles listed' : '') + (a.note ? ' — ' + a.note : ''), a.mode === 'ddc' ? '#9fd89f' : '#ffb060');
       } else if (evt.type === 'push') {
-        if (evt.ok) ui.line('  pushed batch ' + evt.batch + '/' + evt.batches + ' (' + evt.count + ' vehicles) ✓');
-        else ui.line('  BATCH ' + evt.batch + '/' + evt.batches + ' FAILED (' + evt.error + ') — ' + evt.count + ' vehicles NOT pushed', '#ff8080');
+        if (evt.ok) {
+          ui.line('  pushed batch ' + evt.batch + '/' + evt.batches + ' (' + evt.count + ' vehicles) ✓');
+          if (evt.rejected && evt.rejected.length) {
+            var firstPushRejection = evt.rejected[0];
+            ui.line('  ' + evt.rejected.length + ' rejected (first: ' + (firstPushRejection.vin || 'unknown VIN') + ' — ' + firstPushRejection.error + ')', '#ffb060');
+          }
+        } else ui.line('  BATCH ' + evt.batch + '/' + evt.batches + ' FAILED (' + evt.error + ') — ' + evt.count + ' vehicles NOT pushed', '#ff8080');
       } else if (evt.type === 'source-done') {
         var e = evt.entry;
         if (e.error) ui.line('  stopped early: ' + e.error, '#ffb060');
-        ui.line('  collected ' + e.collected + ', pushed ' + e.pushed + (e.failures.length ? ' — ' + e.failures.length + ' batch(es) failed' : ''), e.failures.length ? '#ff8080' : '#9fd89f');
+        var rejectedNote = '';
+        if (e.rejected && e.rejected.length) {
+          var firstRejection = e.rejected[0];
+          rejectedNote = ' — ' + e.rejected.length + ' rejected (first: ' + (firstRejection.vin || 'unknown VIN') + ' — ' + firstRejection.error + ')';
+        }
+        ui.line('  collected ' + e.collected + ', pushed ' + e.pushed + rejectedNote + (e.failures.length ? ' — ' + e.failures.length + ' batch(es) failed' : ''), e.failures.length || (e.rejected && e.rejected.length) ? '#ff8080' : '#9fd89f');
       }
     };
   }
@@ -928,8 +956,8 @@
       var summary = await runForCurrentHost(overlayProgress(ui));
       if (summary.error) {
         ui.line(summary.error, '#ff8080');
-      } else if (summary.failures.length) {
-        ui.line('DONE WITH ERRORS — collected ' + summary.totalCollected + ', pushed ' + summary.totalPushed + '. Some batches failed; see red lines above.', '#ff8080');
+      } else if (summary.failures.length || (summary.rejected && summary.rejected.length)) {
+        ui.line('DONE WITH ERRORS — collected ' + summary.totalCollected + ', pushed ' + summary.totalPushed + (summary.totalRejected ? ', ' + summary.totalRejected + ' rejected' : '') + '. See the lines above for details.', '#ff8080');
       } else {
         ui.line('DONE — collected ' + summary.totalCollected + ', pushed ' + summary.totalPushed + ' vehicles to nwacarguy.com ✓', '#9fd89f');
       }
