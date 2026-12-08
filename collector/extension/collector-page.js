@@ -2,9 +2,10 @@
 // collector.html) across ALL sources and renders progress into the
 // page. Running from this extension page is what makes the
 // cross-origin dealer-site fetches work: the manifest's
-// host_permissions cover the three dealer domains and the push
-// endpoint, so no CORS wall and no Akamai block (the requests ride
-// the browser's own network identity).
+// host_permissions cover the dealer domains (the lewiscars.com /
+// lewiscdjr.com group portals are the active sources since
+// 2026-12-08) and the push endpoint, so no CORS wall and no Akamai
+// block (the requests ride the browser's own network identity).
 (function () {
   var logEl = document.getElementById('log');
   function line(msg, cls) {
@@ -38,6 +39,10 @@
         rejectedNote = ' — ' + e.rejected.length + ' rejected (first: ' + (firstRejection.vin || 'unknown VIN') + ' — ' + firstRejection.error + ')';
       }
       line('  collected ' + e.collected + ', pushed ' + e.pushed + rejectedNote + (e.failures.length ? ' — ' + e.failures.length + ' batch(es) failed' : ''), e.failures.length || (e.rejected && e.rejected.length) ? 'err' : 'ok');
+      if (e.stores) {
+        var storeParts = Object.keys(e.stores).sort().map(function (k) { return k + ': ' + e.stores[k]; });
+        if (storeParts.length) line('  stores collected — ' + storeParts.join(' · '));
+      }
     }
   }
   window.addEventListener('DOMContentLoaded', async function () {

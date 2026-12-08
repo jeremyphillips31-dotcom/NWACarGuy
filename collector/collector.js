@@ -49,9 +49,35 @@
   var MAX_PAGES_PER_SOURCE = 60; // safety stop (matches worker)
   var BATCH_SIZE = 100;          // rows per /push POST
 
-  // Sources per host — mirrors SOURCES in worker/src/index.js.
-  // feed drives store attribution in storeFor().
+  // Sources per host — ACTIVE list (Jeremy, 2026-12-08): pull ONLY
+  // from the two group portals. lewiscars.com shows every store in
+  // the group (new + used, all makes); lewiscdjr.com is needed only
+  // for NEW CDJR, which lewiscars.com does not carry. Per-vehicle
+  // store attribution still comes from each row's accountId /
+  // accountName / URL slug (see ACCOUNT_STORES / storeFor) — the
+  // portals are group-wide, so the feed value is only a last-resort
+  // hint ('group' = no default store; 'cdjr' = the CDJR store).
   var SOURCES_BY_HOST = {
+    'www.lewiscars.com': [
+      { site: 'www.lewiscars.com', condition: 'new', feed: 'group', label: 'Lewis Cars group portal new (all group stores)' },
+      { site: 'www.lewiscars.com', condition: 'used', feed: 'group', label: 'Lewis Cars group portal used (all group stores)' }
+    ],
+    'www.lewiscdjr.com': [
+      { site: 'www.lewiscdjr.com', condition: 'new', feed: 'cdjr', label: 'Lewis CDJR new (group CDJR portal)' }
+    ]
+  };
+  var ALL_SOURCES = [
+    SOURCES_BY_HOST['www.lewiscars.com'][0],
+    SOURCES_BY_HOST['www.lewiscars.com'][1],
+    SOURCES_BY_HOST['www.lewiscdjr.com'][0]
+  ];
+
+  /* DISABLED fallback sources — the pre-2026-12-08 store-site list
+     (mirrors SOURCES in worker/src/index.js), plus lewiscdjr.com
+     used (lewiscars.com used already covers used CDJR). NOT in the
+     active list and NOT run. To revert to the store sites, point
+     SOURCES_BY_HOST / ALL_SOURCES at these entries again. */
+  var DISABLED_SOURCES_BY_HOST = {
     'www.springdale-ford.com': [
       { site: 'www.springdale-ford.com', condition: 'new', feed: 'shared', label: 'Springdale-area new (Springdale Ford + Lewis Ford Fayetteville + CDJR used feed)' },
       { site: 'www.springdale-ford.com', condition: 'used', feed: 'shared', label: 'Springdale-area used' }
@@ -61,14 +87,11 @@
     ],
     'www.lewisfarmington.com': [
       { site: 'www.lewisfarmington.com', condition: 'new', feed: 'farmington', label: 'Lewis Automotive Farmington new' }
+    ],
+    'www.lewiscdjr.com': [
+      { site: 'www.lewiscdjr.com', condition: 'used', feed: 'cdjr', label: 'Lewis CDJR used (covered by lewiscars.com used — disabled)' }
     ]
   };
-  var ALL_SOURCES = [
-    SOURCES_BY_HOST['www.springdale-ford.com'][0],
-    SOURCES_BY_HOST['www.springdale-ford.com'][1],
-    SOURCES_BY_HOST['www.lewischryslerdodge.com'][0],
-    SOURCES_BY_HOST['www.lewisfarmington.com'][0]
-  ];
 
   /* ------------------------------------------------------------------
      Ported from worker/src/index.js — store attribution
@@ -838,15 +861,26 @@
      Returns a summary object (also what the Mac runner logs).
      ------------------------------------------------------------------ */
   async function runSources(sources, progress) {
-    var summary = { sources: [], totalCollected: 0, totalPushed: 0, totalRejected: 0, failures: [], rejected: [] };
+    var summary = { sources: [], totalCollected: 0, totalPushed: 0, totalRejected: 0, failures: [], rejected: [], stores: {} };
     for (var s = 0; s < sources.length; s++) {
       var source = sources[s];
       if (progress) progress({ type: 'source-start', source: source });
       var collected = await collectSourceDdc(source, progress);
+      // Per-store breakdown of what this source collected — the
+      // group portals mix every store's vehicles into one stream,
+      // so the store split (from each row's attributed store) is
+      // the only way to see coverage per store in the summary.
+      var storeCounts = {};
+      for (var vi = 0; vi < collected.vehicles.length; vi++) {
+        var storeName = collected.vehicles[vi].store || '(unattributed)';
+        storeCounts[storeName] = (storeCounts[storeName] || 0) + 1;
+        summary.stores[storeName] = (summary.stores[storeName] || 0) + 1;
+      }
       var entry = {
         source: source.site + '/' + source.condition,
         label: source.label || source.site + ' ' + source.condition,
         collected: collected.vehicles.length,
+        stores: storeCounts,
         pushed: 0,
         rejected: [],
         error: collected.error || null,
@@ -880,7 +914,7 @@
     var host = (typeof location !== 'undefined' && location.hostname) || '';
     var sources = SOURCES_BY_HOST[host];
     if (!sources) {
-      return { error: 'This is not a supported dealer site (' + (host || 'unknown host') + '). Open one of: ' + Object.keys(SOURCES_BY_HOST).join(', '), sources: [], totalCollected: 0, totalPushed: 0, totalRejected: 0, failures: [], rejected: [] };
+      return { error: 'This is not a supported dealer site (' + (host || 'unknown host') + '). Open one of: ' + Object.keys(SOURCES_BY_HOST).join(', '), sources: [], totalCollected: 0, totalPushed: 0, totalRejected: 0, failures: [], rejected: [], stores: {} };
     }
     return runSources(sources, progress);
   }
@@ -945,6 +979,10 @@
           rejectedNote = ' — ' + e.rejected.length + ' rejected (first: ' + (firstRejection.vin || 'unknown VIN') + ' — ' + firstRejection.error + ')';
         }
         ui.line('  collected ' + e.collected + ', pushed ' + e.pushed + rejectedNote + (e.failures.length ? ' — ' + e.failures.length + ' batch(es) failed' : ''), e.failures.length || (e.rejected && e.rejected.length) ? '#ff8080' : '#9fd89f');
+        if (e.stores) {
+          var storeParts = Object.keys(e.stores).sort().map(function (k) { return k + ': ' + e.stores[k]; });
+          if (storeParts.length) ui.line('  stores collected — ' + storeParts.join(' · '));
+        }
       }
     };
   }
@@ -978,6 +1016,7 @@
     PAGE_SIZE: PAGE_SIZE,
     SOURCES_BY_HOST: SOURCES_BY_HOST,
     ALL_SOURCES: ALL_SOURCES,
+    DISABLED_SOURCES_BY_HOST: DISABLED_SOURCES_BY_HOST,
     decodeEntities: decodeEntities,
     sanePrice: sanePrice,
     storeFor: storeFor,
