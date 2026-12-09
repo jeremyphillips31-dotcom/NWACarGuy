@@ -225,6 +225,18 @@
         var miles = it.mileageFromOdometer && it.mileageFromOdometer.value != null ? Number(it.mileageFromOdometer.value) : null;
         var sellerId = it.offers && it.offers.seller && it.offers.seller['@id']
           ? String(it.offers.seller['@id']).split('#').pop() : null;
+        // JSON-LD image: a string, an array, or an ImageObject. Take
+        // the first USABLE entry — the photo blocklist applies here
+        // too (an AutoCheck logo rode in as a lead photo on SRP rows).
+        var srpPhoto = null;
+        var imgCands = Array.isArray(it.image) ? it.image : [it.image];
+        for (var pi = 0; pi < imgCands.length; pi++) {
+          var cand = imgCands[pi];
+          var candText = typeof cand === 'string' ? cand : ddcValue(cand);
+          if (!candText && cand && typeof cand === 'object' && cand.contentUrl) candText = String(cand.contentUrl);
+          var candUrl = stripThumb(absoluteUrl(candText, 'https://' + source.site));
+          if (candUrl && isUsablePhotoUrl(candUrl)) { srpPhoto = candUrl; break; }
+        }
         vehicles.push({
           vin: vin,
           seller_id: sellerId,
@@ -235,7 +247,7 @@
           title: [year, make, model, trim].filter(Boolean).join(' ') || null,
           price: sanePrice(price, condition),
           mileage: condition === 'new' ? (miles != null ? miles : 0) : miles,
-          photo_url: it.image ? String(it.image).replace(/thumb_/g, '') : null,
+          photo_url: srpPhoto,
           vehicle_url: it.url || null,
           is_active: true
         });
@@ -280,7 +292,10 @@
   function ddcValue(value) {
     if (value == null) return '';
     if (typeof value === 'string' || typeof value === 'number') return String(value);
-    if (typeof value === 'object') return String(value.value || value.displayValue || value.label || value.href || value.src || value.url || '');
+    // `uri` LAST: real DDC photo entries are {id, alt, title, uri,
+    // provider} — the photo URL lives in `uri`, and missing it here
+    // silently dropped every real photo (see the photo section).
+    if (typeof value === 'object') return String(value.value || value.displayValue || value.label || value.href || value.src || value.url || value.uri || '');
     return String(value);
   }
 
@@ -364,11 +379,160 @@
     return found ? absoluteUrl(found, origin) : null;
   }
 
+  /* ------------------------------------------------------------------
+     PHOTOS — the 2026-12-08 fix.
+
+     Diagnosis (proven from real DDC items preserved in the vehicles
+     table's raw_data — June captures of this same API): the payload's
+     photo array is item.images, whose entries are OBJECTS shaped
+     {id, alt, title, uri, provider} — the URL lives in `uri`. The old
+     resolver (a) unwrapped entries via ddcValue, which did not know
+     `uri`, so every real photo was silently dropped, and (b) fell
+     back to findNestedString — a blind depth-first search for the
+     first image-extension string anywhere in the item — which lands
+     on merchandising graphics that ride along in the payload: a red
+     "Trade Value" button on Ford-account items (745 vehicles ended
+     up sharing it as their only "photo") and a "Lewis Guarantee"
+     promo on new-CDJR items. June's import had the same resolver and
+     stored photo_url NULL on all 600 rows — same flaw, older
+     symptom. Jeremy (2026-12-08): every vehicle on the Lewis sites
+     carries at least 1-2 real photos (appraisal / trade-in photos
+     upload automatically), so a vehicle resolving to zero real
+     photos means the resolver is looking in the wrong field.
+
+     The harvest below therefore reads, in order: the images / photos
+     / media / gallery arrays in payload order (string entries or
+     {uri|url|src|href} objects — the payload leads with the exterior
+     shot), then the direct scalar fields, then a deep walk for
+     photo-shaped entries under any other key (appraisal photos may
+     live in a differently-named array). Every candidate must pass
+     isUsablePhotoUrl. The blind nested fallback is GONE: a vehicle
+     with no usable photo gets NO photo, and the site renders its
+     honest "photos coming" panel for it.
+     ------------------------------------------------------------------ */
+  var BLOCKED_PHOTO_MARKERS = [
+    'd845a129e6e99b98b46f206731eabcfbx', // red "Trade Value" button — Ford-account page furniture
+    'f45e0082a3a9fab741bc4de6ee065067',  // "Lewis Guarantee" promo graphic — Jeremy's rule: never, on any vehicle
+    'logo-certified-autocheck'           // AutoCheck logo (site furniture)
+  ];
+
+  function isBlockedPhotoUrl(url) {
+    if (!url) return true;
+    var u = String(url).toLowerCase();
+    for (var i = 0; i < BLOCKED_PHOTO_MARKERS.length; i++) {
+      if (u.includes(BLOCKED_PHOTO_MARKERS[i])) return true;
+    }
+    if (u.includes('/static/')) return true; // dealer-site furniture assets, not vehicle photos
+    if (u.includes('guarantee') || u.includes('warranty')) return true; // promo graphics, incl. any future Lewis Guarantee variant
+    var file = u.split('?')[0].split('/').pop() || '';
+    if (file.includes('logo') || file.includes('button')) return true;
+    return false;
+  }
+
+  function isUsablePhotoUrl(url) {
+    if (!url || typeof url !== 'string') return false;
+    if (!/^https?:\/\//i.test(url)) return false;
+    if (!/\.(jpg|jpeg|png|webp)(\?|$)/i.test(url)) return false;
+    return !isBlockedPhotoUrl(url);
+  }
+
+  // All real photo URLs on a DDC item: payload order, thumb_ stripped,
+  // deduped, capped at 40 (the worker's enrichment cap).
+  function extractDdcPhotos(item, origin) {
+    var out = [];
+    function add(raw) {
+      var t = stripThumb(absoluteUrl(ddcValue(raw), origin));
+      if (t && isUsablePhotoUrl(t) && !out.includes(t)) out.push(t);
+    }
+    function addList(list) {
+      if (!Array.isArray(list)) return;
+      for (var j = 0; j < list.length; j++) add(list[j]);
+    }
+    if (!item || typeof item !== 'object') return out;
+    // 1 — the named photo arrays, in the payload's own order.
+    addList(item.images);
+    addList(item.photos);
+    if (Array.isArray(item.media)) addList(item.media);
+    else if (item.media && typeof item.media === 'object') { addList(item.media.images); addList(item.media.photos); }
+    addList(item.gallery);
+    // 2 — direct scalar fields (primary_image may also ride in the
+    // attributes array).
+    add(item.photoUrl); add(item.image); add(item.thumbnail);
+    add(item.primary_image); add(item.primaryImage);
+    add(getDdcAttribute(item, 'primary_image'));
+    // 3 — deep harvest: image-URL strings and photo-shaped entries
+    // under any other key, anywhere in the item. The blocklist and
+    // the extension check keep buttons, promos and videos out.
+    (function walk(node, hint, depth, seen) {
+      if (depth > 5 || node == null || typeof node !== 'object' || seen.has(node)) return;
+      seen.add(node);
+      if (Array.isArray(node)) {
+        if (hint) for (var j = 0; j < node.length; j++) add(node[j]);
+        for (var i = 0; i < node.length; i++) walk(node[i], hint, depth + 1, seen);
+        return;
+      }
+      var keys = Object.keys(node);
+      for (var k = 0; k < keys.length; k++) {
+        var key = keys[k];
+        var v = node[key];
+        if (typeof v === 'string') {
+          if (hint || /(uri|url|src|href|image|photo)/i.test(key)) add(v);
+        } else {
+          walk(v, hint || /(image|photo|media|gallery)/i.test(key), depth + 1, seen);
+        }
+      }
+    })(item, false, 0, new Set());
+    return out.slice(0, 40);
+  }
+
   function findDdcPhotoUrl(item, origin) {
-    var direct = ddcValue(item.photoUrl || item.image || item.thumbnail || item.primary_image || item.primaryImage);
-    if (direct) return stripThumb(absoluteUrl(direct, origin));
-    var found = findNestedString(item, function (s) { return /\.(jpg|jpeg|png|webp)(\?|$)/i.test(s); });
-    return found ? stripThumb(absoluteUrl(found, origin)) : null;
+    var photos = extractDdcPhotos(item, origin);
+    return photos.length ? photos[0] : null;
+  }
+
+  /* ------------------------------------------------------------------
+     Cross-vehicle shared-photo guard. A real photo belongs to ONE
+     vehicle; a graphic shows up on vehicle after vehicle. After a
+     run's rows are collected, any image URL stored for more than
+     SHARED_PHOTO_VIN_LIMIT distinct VINs is a shared graphic, not a
+     photo — drop it from every row (photo_url re-leads from the
+     remaining photos, or goes null and the site shows its "photos
+     coming" panel until a later run finds the real photos).
+     ------------------------------------------------------------------ */
+  var SHARED_PHOTO_VIN_LIMIT = 5;
+
+  function applySharedPhotoGuard(rows) {
+    var vinsByUrl = new Map();
+    function note(url, vin) {
+      if (!url) return;
+      if (!vinsByUrl.has(url)) vinsByUrl.set(url, new Set());
+      vinsByUrl.get(url).add(vin);
+    }
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].photo_url) note(rows[i].photo_url, rows[i].vin);
+      if (Array.isArray(rows[i].photos)) {
+        for (var j = 0; j < rows[i].photos.length; j++) note(rows[i].photos[j], rows[i].vin);
+      }
+    }
+    var dropped = new Set();
+    vinsByUrl.forEach(function (vins, url) { if (vins.size > SHARED_PHOTO_VIN_LIMIT) dropped.add(url); });
+    if (!dropped.size) return { droppedUrls: 0, affectedVehicles: 0 };
+    var affected = 0;
+    for (var k = 0; k < rows.length; k++) {
+      var row = rows[k];
+      var touched = false;
+      if (Array.isArray(row.photos)) {
+        var kept = row.photos.filter(function (u) { return !dropped.has(u); });
+        if (kept.length !== row.photos.length) touched = true;
+        row.photos = kept.length ? kept : null;
+      }
+      if (row.photo_url && dropped.has(row.photo_url)) touched = true;
+      if (Array.isArray(row.photos)) row.photo_url = row.photos[0];
+      else if (row.photos === null) row.photo_url = null;
+      else if (touched) row.photo_url = null; // SRP-shaped row: no photos key, lead was dropped
+      if (touched) affected++;
+    }
+    return { droppedUrls: dropped.size, affectedVehicles: affected };
   }
 
   /* Store fallback #2 for DDC rows: accountName patterns.
@@ -416,23 +580,10 @@
     return out;
   }
 
-  // Photo list from a DDC item's images / photos arrays (string or
-  // {url|src|href} entries), lead photo first, thumb_ stripped,
-  // deduped, capped at 40 (matching the worker's enrichment cap).
-  function ddcPhotos(item, photoUrl, origin) {
-    var out = [];
-    function add(u) {
-      var t = stripThumb(absoluteUrl(ddcValue(u), origin));
-      if (t && !out.includes(t)) out.push(t);
-    }
-    add(photoUrl); // lead photo first, always
-    var lists = [item.images, item.photos];
-    for (var i = 0; i < lists.length; i++) {
-      if (!Array.isArray(lists[i])) continue;
-      for (var j = 0; j < lists[i].length; j++) add(lists[i][j]);
-    }
-    return out.slice(0, 40);
-  }
+  // (Photo extraction lives in extractDdcPhotos above — the old
+  // ddcPhotos helper read only item.images / item.photos through a
+  // ddcValue that could not unwrap the entries' `uri` field, which
+  // is exactly how the real photos were lost.)
 
   /* ------------------------------------------------------------------
      normalizeDdcItem — June's normalizeDdcVehicle, re-aimed at the
@@ -478,7 +629,8 @@
     }
 
     var miles = firstInt(item.mileage, item.odometer, getDdcAttribute(item, 'odometer'), getDdcAttribute(item, 'mileage'));
-    var photoUrl = findDdcPhotoUrl(item, origin);
+    var photos = extractDdcPhotos(item, origin);
+    var photoUrl = photos.length ? photos[0] : null;
     var vehicleUrl = findDdcVehicleUrl(item, origin);
     var accountId = cleanText(ddcValue(item.accountId || getDdcAttribute(item, 'accountId')));
     var accountName = cleanText(ddcValue(item.accountName || getDdcAttribute(item, 'accountName')));
@@ -523,8 +675,10 @@
     var features = ddcFeatures(item);
     if (features.length) row.features = features;
 
-    var photos = ddcPhotos(item, photoUrl, origin);
-    if (photos.length) row.photos = photos;
+    // Always emitted — the array, or null when the payload carried
+    // no usable photo. A null clears any graphic an earlier buggy
+    // run stored in the photos column instead of leaving it live.
+    row.photos = photos.length ? photos : null;
 
     row.store = storeForDdc(row, source);
     return row;
@@ -869,7 +1023,11 @@
      Returns a summary object (also what the Mac runner logs).
      ------------------------------------------------------------------ */
   async function runSources(sources, progress) {
-    var summary = { sources: [], totalCollected: 0, totalPushed: 0, totalRejected: 0, failures: [], rejected: [], stores: {} };
+    var summary = { sources: [], totalCollected: 0, totalPushed: 0, totalRejected: 0, failures: [], rejected: [], stores: {}, photoGuard: null };
+    var pending = []; // { source, entry, vehicles } — pushed after the guard
+    // Phase 1 — collect every source first. The shared-photo guard
+    // needs the whole run's rows in hand before anything is pushed:
+    // a graphic is only provably shared once every source has spoken.
     for (var s = 0; s < sources.length; s++) {
       var source = sources[s];
       if (progress) progress({ type: 'source-start', source: source });
@@ -896,23 +1054,34 @@
         api: collected.api || null
       };
       if (progress) progress({ type: 'api-status', source: source, api: entry.api });
-      if (collected.vehicles.length) {
-        var res = await pushVehicles(collected.vehicles, progress);
-        entry.pushed = res.pushed;
-        entry.failures = res.failures;
-        entry.rejected = res.rejected || [];
-        summary.failures = summary.failures.concat(res.failures.map(function (f) {
-          return { source: entry.source, batch: f.batch, count: f.count, error: f.error };
-        }));
-        summary.rejected = summary.rejected.concat(entry.rejected.map(function (f) {
-          return { source: entry.source, vin: f.vin, error: f.error };
-        }));
-        summary.totalRejected += entry.rejected.length;
-      }
       summary.sources.push(entry);
       summary.totalCollected += entry.collected;
-      summary.totalPushed += entry.pushed;
-      if (progress) progress({ type: 'source-done', source: source, entry: entry });
+      pending.push({ source: source, entry: entry, vehicles: collected.vehicles });
+    }
+    // Phase 2 — the cross-vehicle shared-photo guard over ALL rows.
+    var allRows = [];
+    for (var p = 0; p < pending.length; p++) allRows.push(...pending[p].vehicles);
+    summary.photoGuard = applySharedPhotoGuard(allRows);
+    if (progress) progress({ type: 'photo-guard', guard: summary.photoGuard });
+    // Phase 3 — push each source's (now guarded) rows.
+    for (var q = 0; q < pending.length; q++) {
+      var pend = pending[q];
+      var pentry = pend.entry;
+      if (pend.vehicles.length) {
+        var res = await pushVehicles(pend.vehicles, progress);
+        pentry.pushed = res.pushed;
+        pentry.failures = res.failures;
+        pentry.rejected = res.rejected || [];
+        summary.failures = summary.failures.concat(res.failures.map(function (f) {
+          return { source: pentry.source, batch: f.batch, count: f.count, error: f.error };
+        }));
+        summary.rejected = summary.rejected.concat(pentry.rejected.map(function (f) {
+          return { source: pentry.source, vin: f.vin, error: f.error };
+        }));
+        summary.totalRejected += pentry.rejected.length;
+      }
+      summary.totalPushed += pentry.pushed;
+      if (progress) progress({ type: 'source-done', source: pend.source, entry: pentry });
     }
     return summary;
   }
@@ -922,7 +1091,7 @@
     var host = (typeof location !== 'undefined' && location.hostname) || '';
     var sources = SOURCES_BY_HOST[host];
     if (!sources) {
-      return { error: 'This is not a supported dealer site (' + (host || 'unknown host') + '). Open one of: ' + Object.keys(SOURCES_BY_HOST).join(', '), sources: [], totalCollected: 0, totalPushed: 0, totalRejected: 0, failures: [], rejected: [], stores: {} };
+      return { error: 'This is not a supported dealer site (' + (host || 'unknown host') + '). Open one of: ' + Object.keys(SOURCES_BY_HOST).join(', '), sources: [], totalCollected: 0, totalPushed: 0, totalRejected: 0, failures: [], rejected: [], stores: {}, photoGuard: null };
     }
     return runSources(sources, progress);
   }
@@ -970,6 +1139,9 @@
       } else if (evt.type === 'api-status') {
         var a = evt.api || {};
         ui.line('  inventory via: ' + (a.mode || 'unknown') + (a.totalCount != null ? ' — ' + a.totalCount + ' vehicles listed' : '') + (a.note ? ' — ' + a.note : ''), a.mode === 'ddc' ? '#9fd89f' : '#ffb060');
+      } else if (evt.type === 'photo-guard') {
+        var g = evt.guard || {};
+        if (g.droppedUrls) ui.line('  photo guard: dropped ' + g.droppedUrls + ' shared graphic URL(s) from ' + g.affectedVehicles + ' vehicle(s)', '#ffb060');
       } else if (evt.type === 'push') {
         if (evt.ok) {
           ui.line('  pushed batch ' + evt.batch + '/' + evt.batches + ' (' + evt.count + ' vehicles) ✓');
@@ -1033,6 +1205,11 @@
     ACCOUNT_STORES: ACCOUNT_STORES,
     storeFromAccountName: storeFromAccountName,
     normalizeDdcItem: normalizeDdcItem,
+    isBlockedPhotoUrl: isBlockedPhotoUrl,
+    isUsablePhotoUrl: isUsablePhotoUrl,
+    extractDdcPhotos: extractDdcPhotos,
+    findDdcPhotoUrl: findDdcPhotoUrl,
+    applySharedPhotoGuard: applySharedPhotoGuard,
     buildDdcBody: buildDdcBody,
     discoverDdcConfig: discoverDdcConfig,
     DDC_SITE_CONFIGS: DDC_SITE_CONFIGS,

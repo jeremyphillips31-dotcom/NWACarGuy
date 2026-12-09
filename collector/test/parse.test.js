@@ -13,7 +13,7 @@
 */
 'use strict';
 const assert = require('node:assert');
-const { parseCards, sanePrice, storeFor, normalizeDdcItem, buildDdcBody, discoverDdcConfig, DDC_SITE_CONFIGS, toPushRow } = require('../collector.js');
+const { parseCards, sanePrice, storeFor, normalizeDdcItem, buildDdcBody, discoverDdcConfig, DDC_SITE_CONFIGS, toPushRow, isBlockedPhotoUrl, isUsablePhotoUrl, extractDdcPhotos, applySharedPhotoGuard } = require('../collector.js');
 
 const fixtureVehicles = [
   {
@@ -334,6 +334,135 @@ assert.strictEqual(discovered.pageIdNew, 'lewischryslerdodgecllc_SITEBUILDER_INV
 assert.strictEqual(discovered.pageIdUsed, 'lewischryslerdodgecllc_SITEBUILDER_INVENTORY_SEARCH_RESULTS_AUTO_USED_V1_1', 'missing pageId derived by pattern');
 assert.strictEqual(discovered.facetSuffix, '999');
 assert.strictEqual(discoverDdcConfig('<html>no widget here</html>'), null);
+
+/* =====================================================================
+   Photo fix (2026-12-08). Fixtures are shaped on the REAL DDC items
+   preserved in the vehicles table's raw_data: photo entries are
+   {id, alt, title, uri, provider} objects — the URL lives in `uri`.
+   ===================================================================== */
+const TRADE_BUTTON = 'https://pictures.dealer.com/l/lewisfordfd/1630/d845a129e6e99b98b46f206731eabcfbx.jpg';
+const GUARANTEE = 'https://pictures.dealer.com/l/lewischryslerdodgecllc/1148/f45e0082a3a9fab741bc4de6ee065067x.jpg';
+const AUTOCHECK = 'https://www.springdale-ford.com/static/v8/global/images/franchise/white/logo-certified-autocheck.png';
+
+// --- Blocklist units: known graphics blocked (hash match survives a
+// CDN path change); a real vehicle photo passes. ---
+assert.strictEqual(isBlockedPhotoUrl(TRADE_BUTTON), true, 'Trade Value button blocked');
+assert.strictEqual(isBlockedPhotoUrl(GUARANTEE), true, 'Lewis Guarantee graphic blocked');
+assert.strictEqual(isBlockedPhotoUrl('https://pictures.dealer.com/some/other/path/f45e0082a3a9fab741bc4de6ee065067x.jpg'), true, 'guarantee hash blocked under a different CDN path');
+assert.strictEqual(isBlockedPhotoUrl(AUTOCHECK), true, 'AutoCheck logo blocked');
+assert.strictEqual(isUsablePhotoUrl('https://pictures.dealer.com/l/lewisfordfd/0489/01a2c0f50a1dbf7ffdc4cd9e11ed9f55x.jpg'), true, 'real photo usable');
+assert.strictEqual(isUsablePhotoUrl(TRADE_BUTTON), false, 'button is not a usable photo');
+
+// --- Item F: the diagnosed failure. The wrong/graphic field
+// (item.image, plus a button structure) points at the Trade Value
+// button; the real photos are June-shaped {uri} entries in images.
+// The resolver must land on the real photos, button nowhere. ---
+const itemF = {
+  vin: '1FTFW1E84TFA60006',
+  stockNumber: 'TFA60006',
+  condition: 'New',
+  year: 2026,
+  make: 'Ford',
+  model: 'F-150',
+  accountId: 'lewisfordfd',
+  image: TRADE_BUTTON,
+  inventoryButtons: [{ btnLabel: 'tradepending-trade', image: TRADE_BUTTON }],
+  images: [
+    { id: '0', alt: '2026 Ford F-150', title: '2026 Ford F-150', uri: 'https://pictures.dealer.com/l/lewisfordfd/0489/aaaa1111bbbb2222cccc3333dddd4444x.jpg', provider: 'ACTUAL_PHOTO' },
+    { id: '1', alt: '2026 Ford F-150', title: '2026 Ford F-150', uri: 'https://pictures.dealer.com/l/lewisfordfd/0489/eeee5555ffff6666aaaa7777bbbb8888x.jpg', provider: 'ACTUAL_PHOTO' }
+  ]
+};
+const rowF = normalizeDdcItem(itemF, ddcSourceNew);
+assert.strictEqual(rowF.photo_url, 'https://pictures.dealer.com/l/lewisfordfd/0489/aaaa1111bbbb2222cccc3333dddd4444x.jpg', '{uri} entries resolve; lead photo is the first real photo');
+assert.deepStrictEqual(rowF.photos, [
+  'https://pictures.dealer.com/l/lewisfordfd/0489/aaaa1111bbbb2222cccc3333dddd4444x.jpg',
+  'https://pictures.dealer.com/l/lewisfordfd/0489/eeee5555ffff6666aaaa7777bbbb8888x.jpg'
+], 'photos come from the images array, in payload order');
+assert.ok(!JSON.stringify(rowF).includes('d845a129'), 'Trade Value button appears nowhere in the row');
+
+// --- Item G: the Lewis Guarantee graphic is the ONLY candidate
+// (new CDJR). Jeremy's rule: no photo at all beats the graphic. ---
+const itemG = {
+  vin: '1C4HJXEN5TW700007',
+  stockNumber: 'TW700007',
+  condition: 'New',
+  year: 2026,
+  make: 'Jeep',
+  model: 'Wrangler',
+  accountId: 'lewischryslerdodgecllc',
+  images: [{ id: '0', uri: GUARANTEE, provider: 'DEALER' }]
+};
+const rowG = normalizeDdcItem(itemG, ddcSourceCdjr);
+assert.strictEqual(rowG.photo_url, null, 'guarantee-only vehicle gets photo_url null');
+assert.strictEqual(rowG.photos, null, 'guarantee-only vehicle gets photos null (clears any stored graphic)');
+
+// --- Item H: the AutoCheck logo as the only candidate (thumbnail,
+// /static/ asset) -> no photo. ---
+const itemH = {
+  vin: '1FTFW1E84TFA80008',
+  stockNumber: 'TFA80008',
+  condition: 'New',
+  year: 2026,
+  make: 'Ford',
+  model: 'F-150',
+  accountId: 'springdalefordfd',
+  thumbnail: AUTOCHECK
+};
+const rowH = normalizeDdcItem(itemH, ddcSourceNew);
+assert.strictEqual(rowH.photo_url, null, 'AutoCheck-logo-only vehicle gets no photo');
+assert.strictEqual(rowH.photos, null);
+
+// --- Item I: real photos filed under a differently-named array
+// (media / a nested galleryImages) with NO images field — the deep
+// harvest must still find them (appraisal photos may live outside
+// the merchandising slot). ---
+const itemI = {
+  vin: '1FTFW1E84TFA90009',
+  stockNumber: 'TFA90009',
+  type: 'Used',
+  year: 2023,
+  make: 'Ford',
+  model: 'F-150',
+  accountId: 'lewisfordfd',
+  media: [{ uri: 'https://pictures.dealer.com/l/lewisfordfd/0512/11112222333344445555666677778888x.jpg', provider: 'ACTUAL_PHOTO' }],
+  details: { galleryImages: [{ uri: 'https://pictures.dealer.com/l/lewisfordfd/0512/99990000aaaabbbbccccddddeeeeffffx.jpg' }] }
+};
+const rowI = normalizeDdcItem(itemI, ddcSourceUsed);
+assert.deepStrictEqual(rowI.photos, [
+  'https://pictures.dealer.com/l/lewisfordfd/0512/11112222333344445555666677778888x.jpg',
+  'https://pictures.dealer.com/l/lewisfordfd/0512/99990000aaaabbbbccccddddeeeeffffx.jpg'
+], 'photos harvested from media + nested gallery arrays');
+assert.strictEqual(extractDdcPhotos(itemI, 'https://www.springdale-ford.com').length, 2, 'extractDdcPhotos agrees');
+
+// --- Shared-photo guard: a URL on 6+ VINs is a graphic and is
+// dropped from every row; a URL on exactly 5 VINs stays; a row
+// mixing a shared URL with a unique photo re-leads to the unique. ---
+function guardRow(vin, urls) {
+  return normalizeDdcItem({
+    vin: vin, stockNumber: vin.slice(-6), condition: 'New', year: 2026, make: 'Ford', model: 'F-150',
+    accountId: 'lewisfordfd',
+    images: urls.map((u, i) => ({ id: String(i), uri: u, provider: 'ACTUAL_PHOTO' }))
+  }, ddcSourceNew);
+}
+const SHARED6 = 'https://pictures.dealer.com/l/lewisfordfd/0777/shared0000shared0000shared0000x.jpg';
+const SHARED5 = 'https://pictures.dealer.com/l/lewisfordfd/0777/five00000five00000five00000x.jpg';
+const UNIQUE1 = 'https://pictures.dealer.com/l/lewisfordfd/0777/unique1111unique1111unique1111x.jpg';
+const guardRows = [];
+for (let n = 0; n < 6; n++) guardRows.push(guardRow('1FTFW1E84TGB1000' + n, [SHARED6]));
+guardRows.push(guardRow('1FTFW1E84TGB10006', [SHARED6, UNIQUE1])); // 7th VIN on SHARED6 + a unique photo
+for (let n = 0; n < 5; n++) guardRows.push(guardRow('1FTFW1E84TGB2000' + n, [SHARED5]));
+const guardResult = applySharedPhotoGuard(guardRows);
+assert.strictEqual(guardResult.droppedUrls, 1, 'exactly the 6+ VIN URL is dropped');
+assert.strictEqual(guardResult.affectedVehicles, 7, 'all 7 rows carrying the shared URL are touched');
+for (let n = 0; n < 6; n++) {
+  assert.strictEqual(guardRows[n].photo_url, null, 'shared-only row ' + n + ' loses its "photo"');
+  assert.strictEqual(guardRows[n].photos, null);
+}
+assert.deepStrictEqual(guardRows[6].photos, [UNIQUE1], 'mixed row keeps its unique photo');
+assert.strictEqual(guardRows[6].photo_url, UNIQUE1, 'mixed row re-leads to the unique photo');
+for (let n = 7; n < 12; n++) {
+  assert.strictEqual(guardRows[n].photo_url, SHARED5, 'URL on exactly 5 VINs is kept (row ' + n + ')');
+}
 
 console.log('parse.test.js — ALL ASSERTIONS PASSED');
 console.log('  vehicle 1:', v1.title, '| $' + v1.price, '|', v1.store);

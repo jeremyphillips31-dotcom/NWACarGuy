@@ -149,6 +149,16 @@ h2.section { max-width: 1080px; margin: 42px auto 0; padding: 0 20px; font-size:
 .facet-count { color: var(--muted-2); font-weight: 400; font-size: 13px; }
 .facet-note { font-size: 12.5px; color: var(--muted-2); line-height: 1.5; margin: 12px 0 0; max-width: 720px; }
 
+/* ------------------------------------------------- photo fallback */
+/* Shown when a vehicle has no usable photo — none stored, or every
+   stored URL is a blocklisted graphic (see src/photo-blocklist.js).
+   The tailgate logo + the honest line, never a marketing graphic. */
+.photo-fallback { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; background: var(--bg-soft); color: var(--muted); text-align: center; padding: 22px 16px; font-weight: 600; }
+.photo-fallback-logo { width: 120px; max-width: 55%; height: auto; display: block; }
+.card .photo-fallback-logo { width: 120px; height: auto; object-fit: contain; background: none; }
+.card-fallback { height: 190px; font-size: 14.5px; }
+.gallery-fallback { aspect-ratio: 4 / 3; border-radius: var(--radius); font-size: 16px; }
+
 /* ------------------------------------------------------------ card links */
 .card a.card-photo { display: block; }
 .card h3 a.card-title { text-decoration: none; color: inherit; }

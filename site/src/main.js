@@ -1,6 +1,7 @@
 import { createClient } from '@supabase/supabase-js';
 import './styles.css';
 import reviewsData from './reviews.json';
+import { usablePhotos } from './photo-blocklist.js';
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
@@ -79,12 +80,21 @@ function vehicleHref(v) {
   return key ? `#/vehicle/${encodeURIComponent(key)}` : null;
 }
 
-// Gallery for the detail page: the enriched photos array when the
-// importer has pulled the detail page, otherwise just the lead photo.
+// Gallery for the detail page: the vehicle's stored photos with
+// every blocklisted graphic removed (see photo-blocklist.js — a
+// stored "Trade Value" button or Lewis Guarantee promo must never
+// render as a vehicle photo). An empty result is honest: callers
+// render the "photos coming" fallback panel, never a graphic and
+// never the generic placeholder.
 function vehiclePhotos(v) {
-  const list = Array.isArray(v.photos) ? v.photos.filter(u => typeof u === 'string' && u) : [];
-  if (list.length) return list;
-  return v.photo_url ? [v.photo_url] : ['/placeholder.svg'];
+  return usablePhotos(v);
+}
+
+// The no-photo fallback panel: the tailgate logo + the honest line.
+// Used by the card and the detail gallery whenever vehiclePhotos()
+// comes back empty.
+function photoFallbackHTML(extraClass) {
+  return `<span class="photo-fallback ${extraClass}"><img class="photo-fallback-logo" src="/logo.svg" alt="NWA Car Guy logo" /><span>Photos coming — call / text Jeremy • ${PHONE}</span></span>`;
 }
 
 function milesFmt(value) {
@@ -305,9 +315,13 @@ function vehicleCardHTML(v) {
   ].filter(Boolean).join(' &bull; ');
   const smsBody = encodeURIComponent(`Hi Jeremy, can you send me details on the ${title}${v.stock_number ? `, stock ${v.stock_number}` : ''}?`);
   const href = vehicleHref(v);
+  const cardPhotos = vehiclePhotos(v);
+  const photoBlock = cardPhotos.length
+    ? `<img src="${esc(cardPhotos[0])}" alt="${esc(title)}" loading="lazy" />`
+    : photoFallbackHTML('card-fallback');
   return `
     <article class="card">
-      ${href ? `<a class="card-photo" href="${href}"><img src="${esc(v.photo_url || '/placeholder.svg')}" alt="${esc(title)}" loading="lazy" /></a>` : `<img src="${esc(v.photo_url || '/placeholder.svg')}" alt="${esc(title)}" loading="lazy" />`}
+      ${href ? `<a class="card-photo" href="${href}">${photoBlock}</a>` : photoBlock}
       <div class="body">
         <h3>${href ? `<a class="card-title" href="${href}">${esc(title)}</a>` : esc(title)}</h3>
         <div class="meta">${metaBits}</div>
@@ -927,8 +941,8 @@ function paintVehiclePage() {
     <a class="back-link" href="#/inventory?bucket=${bucket}">&larr; Back to ${esc(bucketLabel(bucket))}</a>
     <section class="vehicle-page">
       <div class="gallery">
-        <img class="gallery-main" id="veh-main" src="${esc(photos[0])}" alt="${esc(title)}" />
-        ${photos.length > 1 ? `<div class="thumbs">${photos.map((u, i) => `<button class="thumb${i === 0 ? ' active' : ''}" type="button" data-src="${esc(u)}" aria-label="Photo ${i + 1}"><img src="${esc(u)}" alt="" loading="lazy" /></button>`).join('')}</div>` : ''}
+        ${photos.length ? `<img class="gallery-main" id="veh-main" src="${esc(photos[0])}" alt="${esc(title)}" />
+        ${photos.length > 1 ? `<div class="thumbs">${photos.map((u, i) => `<button class="thumb${i === 0 ? ' active' : ''}" type="button" data-src="${esc(u)}" aria-label="Photo ${i + 1}"><img src="${esc(u)}" alt="" loading="lazy" /></button>`).join('')}</div>` : ''}` : photoFallbackHTML('gallery-fallback')}
       </div>
       <div class="vehicle-info">
         <h1>${esc(title)}</h1>
