@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  nwacarguy.com is a single-page app: the homepage is the only URL a
+  crawler can address today. Inventory, vehicle detail, trade, and
+  reviews sections live behind hash routes (/#/inventory,
+  /#/vehicle/<stock>, /#/trade, /#/reviews) — search engines ignore
+  URL fragments, so those sections are intentionally NOT listed here.
+  See ~/workspace/nwacarguy-website/seo-scope-2026-12-08.md.
+-->
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url>
+    <loc>https://nwacarguy.com/</loc>
+    <lastmod>2026-12-08</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>1.0</priority>
+  </url>
+</urlset>
