@@ -249,6 +249,9 @@ h2.section { max-width: 1080px; margin: 42px auto 0; padding: 0 20px; font-size:
 footer.site-footer { margin-top: 44px; background: var(--ink-soft); color: #cfd6de; padding: 34px 20px 46px; text-align: center; }
 footer.site-footer .big { color: #fff; font-family: 'Barlow', Arial, sans-serif; font-weight: 800; letter-spacing: -.5px; font-size: 23px; margin-bottom: 8px; }
 footer.site-footer .fine { margin-top: 16px; font-size: 12px; color: #8b95a1; max-width: 760px; margin-left: auto; margin-right: auto; line-height: 1.5; }
+footer.site-footer .legal { margin-top: 12px; font-size: 13px; }
+footer.site-footer .legal a { color: var(--amber); font-weight: 600; text-decoration: none; }
+footer.site-footer .legal a:hover { text-decoration: underline; }
 
 /* ------------------------------------------------------------ trade page */
 .page-head { max-width: 760px; margin: 10px auto 0; padding: 20px; }
