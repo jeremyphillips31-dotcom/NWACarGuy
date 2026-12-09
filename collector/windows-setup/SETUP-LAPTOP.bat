@@ -62,8 +62,17 @@ copy /y "%SRC%check-chrome.ps1" "C:\NWACollector\check-chrome.ps1" >nul 2>&1
 if exist "C:\NWACollector\check-chrome.ps1" set "R_SCRIPT=OK"
 
 REM ---------- 2. Hourly keep-alive task in Task Scheduler ----------
+set "R_TASKHOW="
 schtasks /create /tn "NWA-Collector-KeepAlive" /xml "%SRC%NWA-Collector-KeepAlive.xml" /f
 if not errorlevel 1 set "R_TASK=OK"
+if not errorlevel 1 set "R_TASKHOW=file"
+if /i "%R_TASK%"=="OK" goto :TaskDone
+echo The task file would not import - adding the task with
+echo the direct command instead...
+schtasks /create /tn "NWA-Collector-KeepAlive" /tr "powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\NWACollector\check-chrome.ps1" /sc HOURLY /mo 1 /f
+if not errorlevel 1 set "R_TASK=OK"
+if not errorlevel 1 set "R_TASKHOW=command"
+:TaskDone
 
 REM ---------- 3. Power settings (plugged in only) ----------
 powercfg /change standby-timeout-ac 0 >nul 2>&1
@@ -95,6 +104,8 @@ echo  2. Hourly Chrome keep-alive task ....... %R_TASK%
 echo  3. Never sleeps while plugged in ....... %R_SLEEP%
 echo  4. Lid closed while plugged in: on ..... %R_LID%
 echo  5. Chrome opens by itself at sign-in ... %R_START%
+if /i "%R_TASKHOW%"=="command" echo     (the task file would not import, so the task was
+if /i "%R_TASKHOW%"=="command" echo      added with the direct command instead - same result)
 echo.
 if /i "%R_TASK%"=="NOT DONE" echo  Note: the keep-alive task did not go in. SETUP.md has a
 if /i "%R_TASK%"=="NOT DONE" echo  short by-hand section that adds it - or just ask Muse.

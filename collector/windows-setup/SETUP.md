@@ -177,6 +177,15 @@ notice a run is due.
 5. Click OK. (If it asks, confirm it runs under your account, only
    when you're logged on.)
 
+**Alternative to the import (steps 3–5):** open Command Prompt as
+administrator and run this one line — it creates the identical task
+without using the file:
+
+    schtasks /create /tn "NWA-Collector-KeepAlive" /tr "powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\NWACollector\check-chrome.ps1" /sc HOURLY /mo 1 /f
+
+(You still need steps 1–2 first, so the script is in place. The
+batch file also tries this command on its own if its import fails.)
+
 **Plus a belt-and-braces extra (2 minutes, recommended):** a Chrome
 shortcut in the Startup folder, so Chrome also comes back right
 after any reboot + sign-in:
