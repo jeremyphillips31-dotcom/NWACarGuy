@@ -692,6 +692,189 @@ function authorized(request, env) {
   return env.IMPORT_SECRET && request.headers.get('x-import-secret') === env.IMPORT_SECRET.trim();
 }
 
+/* ------------------------------------------------------------ trade inbox
+   Server-rendered private page for Jeremy: every lead with its trade
+   photos. See the /inbox route in the fetch handler for the linkage
+   rules. Photos are served through short-lived signed URLs minted with
+   the service role; nothing here is reachable without INBOX_KEY.
+------------------------------------------------------------------------- */
+function escHtml(s) {
+  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+const SHOT_LABELS = {
+  'vin': 'VIN barcode', 'odometer': 'Odometer', 'front': 'Front',
+  'front34-driver': 'Front 3/4 — driver side', 'driver-profile': 'Driver side profile',
+  'rear34-driver': 'Rear 3/4 — driver side', 'rear': 'Rear', 'interior': 'Interior',
+  'rear34-passenger': 'Rear 3/4 — passenger side', 'passenger-profile': 'Passenger side profile',
+  'front34-passenger': 'Front 3/4 — passenger side', 'wheel': 'Front wheel and tire'
+};
+function shotLabel(fileName) {
+  const base = fileName.replace(/\.(jpe?g|png)$/i, '');
+  if (SHOT_LABELS[base]) return SHOT_LABELS[base];
+  const dmg = base.match(/^damage-(\d+)$/);
+  if (dmg) return `Damage close-up ${dmg[1]}`;
+  return base;
+}
+
+async function sbFetch(env, path, opts = {}) {
+  const key = (env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  const base = (env.SUPABASE_URL || '').trim();
+  const res = await fetch(`${base}${path}`, { ...opts, headers: { apikey: key, Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', ...(opts.headers || {}) } });
+  if (!res.ok) throw new Error(`Supabase ${path.split('?')[0]} failed ${res.status}: ${(await res.text()).slice(0, 200)}`);
+  return res.json();
+}
+
+async function listBucketDir(env, prefix) {
+  const rows = await sbFetch(env, '/storage/v1/object/list/trade-photos', { method: 'POST', body: JSON.stringify({ prefix, limit: 1000, sortBy: { column: 'name', order: 'asc' } }) });
+  return Array.isArray(rows) ? rows : [];
+}
+
+const CT_FMT = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+function relTime(iso) {
+  const mins = Math.round((Date.now() - Date.parse(iso)) / 60000);
+  if (mins < 1) return 'just now';
+  if (mins < 60) return `${mins}m ago`;
+  const h = Math.floor(mins / 60);
+  if (h < 24) return `${h}h ago`;
+  return `${Math.floor(h / 24)}d ago`;
+}
+
+async function renderInbox(env, keyParam) {
+  const base = (env.SUPABASE_URL || '').trim();
+  const leads = await sbFetch(env, '/rest/v1/leads?select=*&order=created_at.desc&limit=50');
+  const root = await listBucketDir(env, '');
+  const folders = root.filter(i => !i.metadata).map(i => i.name);
+  const folderSet = new Set(folders);
+  const folderFiles = new Map();
+  async function filesOf(folder) {
+    if (!folderFiles.has(folder)) {
+      const items = await listBucketDir(env, folder);
+      folderFiles.set(folder, items.filter(i => i.metadata).map(i => i.name));
+    }
+    return folderFiles.get(folder);
+  }
+  const claimed = new Set();
+  const perLead = [];
+  for (const lead of leads) {
+    const photos = [];
+    const seen = new Set();
+    const addPhoto = (p, label, flagged) => { if (!seen.has(p)) { seen.add(p); photos.push({ path: p, label, flagged }); claimed.add(p); } };
+    for (const line of String(lead.message || '').split('\n')) {
+      const m = line.match(/^(.+?):\s+uploaded to trade-photos\/(\S+?\.(?:jpe?g|png))(?:\s+—\s+FLAGGED\s*\(([^)]*)\))?/i);
+      if (m) addPhoto(m[2], m[1].trim(), m[3] || null);
+    }
+    const candidates = [];
+    if (folderSet.has(lead.id)) candidates.push(lead.id);
+    const digits = (lead.phone || '').replace(/[^0-9]/g, '');
+    const createdMs = Date.parse(lead.created_at);
+    for (const f of folders) {
+      const lm = f.match(/^(\d{13})-(\d+)$/);
+      if (lm && digits && lm[2] === digits && Math.abs(Number(lm[1]) - createdMs) <= 15 * 60 * 1000) candidates.push(f);
+    }
+    for (const folder of candidates) {
+      for (const fname of await filesOf(folder)) {
+        if (/\.(jpe?g|png)$/i.test(fname)) addPhoto(`${folder}/${fname}`, shotLabel(fname), null);
+      }
+    }
+    perLead.push(photos);
+  }
+  // Folders whose images no lead claimed (orphans / pre-lead uploads).
+  // The scan is capped so a growing bucket can never blow the
+  // subrequest budget; lead-linked photos above are never capped.
+  const unmatched = [];
+  let unmatchedNote = '';
+  if (folders.length <= 40) {
+    for (const f of folders) {
+      const files = await filesOf(f);
+      const imgs = files.filter(n => /\.(jpe?g|png)$/i.test(n)).map(n => `${f}/${n}`).filter(p => !claimed.has(p));
+      if (imgs.length) unmatched.push({ folder: f, paths: imgs });
+    }
+  } else {
+    unmatchedNote = 'Too many photo folders to scan for orphans — showing lead-linked photos only.';
+  }
+  const allPaths = [...claimed];
+  for (const u of unmatched) allPaths.push(...u.paths);
+  const signed = new Map();
+  if (allPaths.length) {
+    const rows = await sbFetch(env, '/storage/v1/object/sign/trade-photos', { method: 'POST', body: JSON.stringify({ expiresIn: 3600, paths: allPaths }) });
+    for (const r of rows) if (r && r.signedURL) signed.set(r.path, `${base}/storage/v1${r.signedURL}`);
+  }
+  const thumb = (p, label, flagged) => {
+    const u = signed.get(p);
+    if (!u) return '';
+    return `<a class="thumb" href="${escHtml(u)}" target="_blank" rel="noopener"><img loading="lazy" src="${escHtml(u)}" alt="${escHtml(label)}"><span class="tlabel">${escHtml(label)}</span>${flagged ? `<span class="tflag">Flagged: ${escHtml(flagged)}</span>` : ''}</a>`;
+  };
+  const SOURCE_LABELS = { 'trade-widget': 'Trade form', 'trade-photos': 'Photo flow' };
+  const cards = leads.map((lead, i) => {
+    const photos = perLead[i];
+    const phoneDigits = (lead.phone || '').replace(/[^0-9]/g, '');
+    const telHref = phoneDigits ? `tel:+1${phoneDigits}` : null;
+    const smsHref = phoneDigits ? `sms:+1${phoneDigits}` : null;
+    const photoBlock = photos.length
+      ? `<div class="photos"><div class="pcount">${photos.length} photo${photos.length === 1 ? '' : 's'} — tap to view full size</div><div class="grid">${photos.map(p => thumb(p.path, p.label, p.flagged)).join('')}</div></div>`
+      : `<div class="nophotos">No photos yet</div>`;
+    return `<section class="card">
+      <div class="chead"><h2>${escHtml(lead.name || '(no name)')}</h2><span class="badge">${escHtml(SOURCE_LABELS[lead.source] || lead.source || 'lead')}</span></div>
+      <div class="when">${escHtml(CT_FMT.format(new Date(lead.created_at)))} CT · ${escHtml(relTime(lead.created_at))} · status: ${escHtml(lead.status || 'new')}</div>
+      <div class="contact">
+        ${lead.phone ? `<a class="cbtn" href="${escHtml(telHref)}">Call ${escHtml(lead.phone)}</a><a class="cbtn" href="${escHtml(smsHref)}">Text</a>` : '<span class="dim">No phone</span>'}
+        ${lead.email ? `<a class="cbtn" href="mailto:${escHtml(lead.email)}">${escHtml(lead.email)}</a>` : ''}
+      </div>
+      <div class="meta">
+        ${lead.intent ? `<div><b>Intent:</b> ${escHtml(lead.intent)}</div>` : ''}
+        <div><b>Texting:</b> ${lead.text_consent ? 'OK to text' : 'no text consent'}</div>
+        ${lead.vehicle_vin ? `<div><b>VIN:</b> ${escHtml(lead.vehicle_vin)}</div>` : ''}
+        ${lead.stock_number ? `<div><b>Stock #:</b> ${escHtml(lead.stock_number)}</div>` : ''}
+      </div>
+      ${lead.message ? `<div class="msg">${escHtml(lead.message)}</div>` : ''}
+      ${photoBlock}
+    </section>`;
+  }).join('');
+  const unmatchedBlock = (unmatched.length || unmatchedNote) ? `<section class="card orphan"><h2>Photo folders not tied to a lead</h2>
+    ${unmatchedNote ? `<div class="dim">${escHtml(unmatchedNote)}</div>` : ''}
+    ${unmatched.map(u => `<div class="pcount">${escHtml(u.folder)} — ${u.paths.length} photo${u.paths.length === 1 ? '' : 's'}</div><div class="grid">${u.paths.map(p => thumb(p, shotLabel(p.split('/').pop()), null)).join('')}</div>`).join('')}
+  </section>` : '';
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow"><title>Trade Inbox — NWA Car Guy</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, system-ui, sans-serif; background: #0d0f12; color: #f2f2f2; }
+  header { padding: 16px; background: #14171c; border-bottom: 3px solid #f5a300; position: sticky; top: 0; }
+  header h1 { margin: 0; font-size: 20px; }
+  header .sub { color: #b9bec7; font-size: 13px; margin-top: 4px; }
+  header a { color: #f5a300; }
+  main { padding: 12px; max-width: 720px; margin: 0 auto; }
+  .card { background: #171a20; border: 1px solid #2a2f38; border-radius: 12px; padding: 14px; margin-bottom: 14px; }
+  .chead { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  .chead h2 { margin: 0; font-size: 18px; }
+  .badge { background: #f5a300; color: #141414; font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 999px; white-space: nowrap; }
+  .when { color: #b9bec7; font-size: 12.5px; margin: 6px 0 10px; }
+  .contact { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+  .cbtn { background: #232833; color: #fff; text-decoration: none; padding: 9px 12px; border-radius: 8px; font-size: 14px; border: 1px solid #39404d; }
+  .meta { font-size: 14px; line-height: 1.5; margin-bottom: 10px; }
+  .msg { white-space: pre-wrap; word-break: break-word; background: #101216; border: 1px solid #262b33; border-radius: 8px; padding: 10px; font-size: 13px; line-height: 1.5; color: #dfe3e8; margin-bottom: 10px; }
+  .pcount { font-size: 13px; color: #b9bec7; margin: 8px 0; }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .thumb { position: relative; display: block; border-radius: 8px; overflow: hidden; background: #000; text-decoration: none; }
+  .thumb img { width: 100%; aspect-ratio: 4/3; object-fit: cover; display: block; }
+  .tlabel { position: absolute; left: 0; right: 0; bottom: 0; font-size: 10.5px; color: #fff; background: rgba(0,0,0,.62); padding: 3px 5px; }
+  .tflag { position: absolute; top: 0; left: 0; right: 0; font-size: 10.5px; font-weight: 700; color: #141414; background: #ffcf4d; padding: 3px 5px; }
+  .nophotos { border: 1px dashed #39404d; border-radius: 8px; padding: 10px; text-align: center; color: #b9bec7; font-size: 13.5px; }
+  .dim { color: #b9bec7; font-size: 13px; }
+  .orphan h2 { font-size: 16px; margin: 0 0 6px; }
+  .empty { text-align: center; color: #b9bec7; padding: 40px 0; }
+</style></head>
+<body>
+<header><h1>Trade Inbox</h1><div class="sub">${leads.length} lead${leads.length === 1 ? '' : 's'} · updated ${escHtml(CT_FMT.format(new Date()))} CT · <a href="/inbox?key=${encodeURIComponent(keyParam)}">Refresh</a></div></header>
+<main>
+${leads.length ? cards : '<div class="empty">No trade leads yet.</div>'}
+${unmatchedBlock}
+</main>
+</body></html>`;
+}
+
 export default {
   async scheduled(event, env, ctx) {
     const part = CRON_PARTS[event.cron];
@@ -704,6 +887,29 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname === '/health') return new Response('ok');
+    // Trade Inbox (built 2026-12-09): Jeremy's private view of trade
+    // leads + their photos. Gated by the INBOX_KEY secret (query param
+    // ?key=). Server-rendered with the service role because leads are
+    // insert-only for anon and the trade-photos bucket is private —
+    // the service key never leaves this Worker. Photo linkage, in
+    // order: (1) bucket paths embedded in the lead's message by the
+    // photo flow ("Label: uploaded to trade-photos/<folder>/<shot>.jpg
+    // — FLAGGED (codes)"), (2) a bucket folder named exactly the
+    // lead's id (the photo flow now names its folder with a
+    // client-generated lead id), (3) the legacy folder shape
+    // "<epochMs>-<phoneDigits>" matched on phone digits + timestamp.
+    if (request.method === 'GET' && url.pathname === '/inbox') {
+      const inboxHeaders = { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow' };
+      if (!env.INBOX_KEY || url.searchParams.get('key') !== env.INBOX_KEY.trim()) {
+        return new Response('<!doctype html><meta name="robots" content="noindex"><title>Trade Inbox</title><p style="font-family:system-ui;padding:24px">This page needs its private link. If you are Jeremy, open the bookmarked Trade Inbox link (it carries the key).</p>', { status: 401, headers: inboxHeaders });
+      }
+      try {
+        const html = await renderInbox(env, url.searchParams.get('key'));
+        return new Response(html, { headers: inboxHeaders });
+      } catch (e) {
+        return new Response(`<!doctype html><meta name="robots" content="noindex"><title>Trade Inbox</title><p style="font-family:system-ui;padding:24px">Inbox hit a snag: ${escHtml(String(e && e.message || e))}</p>`, { status: 500, headers: inboxHeaders });
+      }
+    }
     if (request.method === 'GET' && url.pathname === '/debug-srp') {
       if (!authorized(request, env)) return new Response('unauthorized', { status: 401 });
       const target = url.searchParams.get('u') || 'https://www.springdale-ford.com/new-inventory/index.htm?start=0';

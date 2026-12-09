@@ -1593,7 +1593,12 @@ async function submitPhotos() {
   const btn = document.querySelector('#review-submit');
   btn.disabled = true;
   msg.textContent = 'Sending...';
-  const folder = `${Date.now()}-${(s.contact.phone || '').replace(/[^0-9]/g, '') || 'nophone'}`;
+  // The photo folder is named with this lead's own id (generated here
+  // and passed explicitly in the insert below) so the Trade Inbox can
+  // tie the photos to the lead by folder name alone. Fallback keeps
+  // the old timestamp-phone folder shape if randomUUID is unavailable.
+  const leadId = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : null;
+  const folder = leadId || `${Date.now()}-${(s.contact.phone || '').replace(/[^0-9]/g, '') || 'nophone'}`;
   const lines = [];
   let captured = 0;
   let uploaded = 0;
@@ -1620,6 +1625,7 @@ async function submitPhotos() {
     : '';
   const message = `Trade photos for ${s.contact.vehicle || 'unspecified vehicle'}${s.contact.mileage ? `, ${s.contact.mileage} miles` : ''}. Submitted from the guided photo flow. Number promised: ${timingPromise()}.\n${lines.join('\n')}${uploadNote}`;
   const { error } = await supabase.from('leads').insert({
+    ...(leadId ? { id: leadId } : {}),
     name: s.contact.name || null,
     phone: s.contact.phone || null,
     email: null,
