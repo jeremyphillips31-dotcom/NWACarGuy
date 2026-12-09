@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>What's my trade worth? — NWA Car Guy</title>
+<meta name="description" content="Get a real trade-in number from a real manager. No computer-generated range — an actual number we can write a check for." />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+<style>
+  :root { --ink:#14161a; --muted:#5a6068; --line:#e2e2e6; --amber:#f5a300; --gold:#b97e10; --gold-dark:#9a680c; --bg-soft:#f4f4f5; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:#fff; color:var(--ink); font-family:'Barlow', Arial, sans-serif; line-height:1.55; }
+  .wrap { max-width:720px; margin:0 auto; padding:24px 20px 48px; }
+  header.site { display:flex; align-items:center; justify-content:space-between; gap:16px; padding-bottom:16px; border-bottom:1px solid var(--line); margin-bottom:28px; }
+  header.site img { height:44px; width:auto; }
+  header.site a.back { color:var(--gold); font-weight:600; text-decoration:none; }
+  header.site a.back:hover { text-decoration:underline; }
+  h1 { font-size:2rem; font-weight:800; margin:0 0 8px; }
+  .subhead { font-size:1.1rem; color:var(--ink); margin:0 0 12px; }
+  .timing { background:#fff8e6; border:1px solid var(--amber); border-radius:12px; padding:14px 16px; margin:18px 0 26px; font-size:1.02rem; }
+  form { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
+  .field { display:flex; flex-direction:column; gap:6px; }
+  .field.full, .consent-wrap { grid-column:1 / -1; }
+  .field span { font-weight:600; font-size:.98rem; }
+  .field input, .field select { font:inherit; padding:10px 12px; border:1px solid var(--line); border-radius:10px; background:#fff; color:var(--ink); }
+  .field input:focus, .field select:focus { outline:2px solid var(--amber); outline-offset:1px; }
+  .consent-wrap { background:var(--bg-soft); border-radius:12px; padding:14px 16px; }
+  .consent { display:flex; gap:10px; align-items:flex-start; font-weight:600; font-size:1.05rem; }
+  .consent input { width:20px; height:20px; margin-top:2px; accent-color:var(--gold); flex:none; }
+  .consent-text { color:var(--muted); font-size:.92rem; margin:10px 0 0; }
+  .actions { grid-column:1 / -1; }
+  button.submit { font:inherit; font-weight:700; font-size:1.08rem; background:var(--gold); color:#fff; border:none; border-radius:12px; padding:14px 26px; cursor:pointer; width:100%; }
+  button.submit:hover { background:var(--gold-dark); }
+  button.submit:disabled { opacity:.6; cursor:default; }
+  .form-msg { grid-column:1 / -1; font-size:1rem; margin:2px 0 0; }
+  a { color:var(--gold); }
+  footer.site { margin-top:40px; padding-top:16px; border-top:1px solid var(--line); color:var(--muted); font-size:.95rem; }
+  footer.site a { font-weight:600; }
+  @media (max-width:560px) { form { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="site">
+    <a href="/"><img src="/logo.svg" alt="NWA Car Guy" /></a>
+    <a class="back" href="/">&larr; Back to nwacarguy.com</a>
+  </header>
+
+  <h1>What's my trade worth?</h1>
+  <p class="subhead">No computer-generated range. A real manager appraises every trade, and I'll text you an actual number we can write a check for.</p>
+  <div class="timing">Send this now and I'll text your number <strong id="timing-promise">by the end of today</strong>. A real manager appraises every trade — no appraisals on Sundays or after 6 PM, which is exactly why the number I send you is one we can write a check for.</div>
+
+  <form id="trade-form">
+    <label class="field"><span>Year</span><input name="year" inputmode="numeric" placeholder="2019" required /></label>
+    <label class="field"><span>Make</span><input name="make" placeholder="Ford" required /></label>
+    <label class="field"><span>Model</span><input name="model" placeholder="F-150" required /></label>
+    <label class="field"><span>Mileage</span><input name="mileage" inputmode="numeric" placeholder="85,000" required /></label>
+    <label class="field"><span>Condition</span>
+      <select name="condition" required>
+        <option value="">Pick one</option>
+        <option>Excellent</option>
+        <option>Good</option>
+        <option>Fair</option>
+      </select>
+    </label>
+    <label class="field"><span>Any accidents?</span>
+      <select name="accidents" required>
+        <option value="">Pick one</option>
+        <option>No</option>
+        <option>Yes</option>
+      </select>
+    </label>
+    <label class="field"><span>Your name</span><input name="name" placeholder="Your name" required /></label>
+    <label class="field"><span>Your phone number</span><input name="phone" type="tel" placeholder="479-555-0123" required /></label>
+    <label class="field full"><span>Your email</span><input name="email" type="email" placeholder="you@example.com" required /></label>
+    <label class="field full"><span>Buying a replacement from me, or just selling yours?</span>
+      <select name="intent" required>
+        <option value="">Pick one</option>
+        <option>Trading toward another truck</option>
+        <option>Just selling mine</option>
+      </select>
+    </label>
+    <div class="consent-wrap">
+      <label class="consent"><input type="checkbox" name="text_consent" required /> Text me about my trade.</label>
+      <p class="consent-text">By checking this box and submitting this form, you agree to receive text messages from NWA Car Guy about your trade-in. Message frequency varies. Message and data rates may apply. Reply STOP to opt out at any time, or HELP for help.</p>
+    </div>
+    <div class="actions">
+      <button class="submit" type="submit">Get my trade number</button>
+    </div>
+    <p class="form-msg" id="trade-msg" role="status"></p>
+  </form>
+
+  <footer class="site">
+    <p>NWA Car Guy — Jeremy Phillips. Call or text <a href="tel:4794097545">479-409-7545</a> &middot; <a href="mailto:leads@nwacarguy.com">leads@nwacarguy.com</a></p>
+  </footer>
+</div>
+
+<script>
+  // Timing promise: a real manager appraises every trade — no appraisals
+  // on Sundays or after 6 PM (America/Chicago). Mirrors the site's logic.
+  function timingPromise(now) {
+    now = now || new Date();
+    var parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Chicago', weekday: 'short', hour: 'numeric', hour12: false
+    }).formatToParts(now);
+    var weekday = '', hour = 0;
+    for (var i = 0; i < parts.length; i++) {
+      if (parts[i].type === 'weekday') weekday = parts[i].value;
+      if (parts[i].type === 'hour') hour = Number(parts[i].value) % 24;
+    }
+    if (weekday === 'Sun') return 'first thing Monday morning';
+    if (hour >= 18) {
+      return weekday === 'Sat' ? 'first thing Monday morning' : 'first thing tomorrow morning';
+    }
+    return 'by the end of today';
+  }
+  document.getElementById('timing-promise').textContent = timingPromise();
+
+  var SUPABASE_URL = 'https://iiqavkzkfshellimwpmj.supabase.co';
+  var SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImlpcWF2a3prZnNoZWxsaW13cG1qIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODI0MzMwMzAsImV4cCI6MjA5ODAwOTAzMH0.Lc_FVGo_6f6rmVC7P4wK8k05IlT76JtPHnoCUZ5qHjs';
+  var PHONE = '479-409-7545';
+
+  document.getElementById('trade-form').addEventListener('submit', function (event) {
+    event.preventDefault();
+    var form = event.target;
+    var msg = document.getElementById('trade-msg');
+    var button = form.querySelector('button[type="submit"]');
+    var fd = new FormData(form);
+    function val(k) { var v = fd.get(k); return v ? v.toString().trim() : ''; }
+    var year = val('year'), make = val('make'), model = val('model');
+    var mileageRaw = val('mileage').replace(/[^0-9]/g, '');
+    var mileageFmt = mileageRaw ? Number(mileageRaw).toLocaleString() : '';
+    var name = val('name'), phoneVal = val('phone'), intent = val('intent');
+    var promise = timingPromise();
+    var summary = 'Trade-in: ' + year + ' ' + make + ' ' + model +
+      (mileageFmt ? ', ' + mileageFmt + ' miles' : '') +
+      ', condition ' + val('condition') + ', accidents: ' + val('accidents') +
+      '. Intent: ' + intent + '. Number promised: ' + promise + '.';
+    button.disabled = true;
+    msg.textContent = 'Sending...';
+    fetch(SUPABASE_URL + '/rest/v1/leads', {
+      method: 'POST',
+      headers: {
+        'apikey': SUPABASE_ANON_KEY,
+        'Authorization': 'Bearer ' + SUPABASE_ANON_KEY,
+        'Content-Type': 'application/json',
+        'Prefer': 'return=minimal'
+      },
+      body: JSON.stringify({
+        name: name,
+        phone: phoneVal,
+        email: val('email') || null,
+        vehicle_vin: null,
+        stock_number: null,
+        message: summary,
+        source: 'trade-widget',
+        intent: intent,
+        text_consent: fd.get('text_consent') === 'on',
+        status: 'new'
+      })
+    }).then(function (res) {
+      button.disabled = false;
+      if (!res.ok) {
+        msg.textContent = 'Something went wrong sending that. Call or text me at ' + PHONE + ' and I will take it from there.';
+        return;
+      }
+      form.reset();
+      msg.textContent = 'Got your trade info, thank you. A real manager appraises every trade, so I\'ll text you an actual number we can write a check for ' + promise + '. If you need me before then, call or text me at ' + PHONE + '.';
+    }).catch(function () {
+      button.disabled = false;
+      msg.textContent = 'Something went wrong sending that. Call or text me at ' + PHONE + ' and I will take it from there.';
+    });
+  });
+</script>
+</body>
+</html>
