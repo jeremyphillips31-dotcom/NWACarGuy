@@ -1045,6 +1045,10 @@ function renderTrade() {
       <button class="btn-amber" type="submit">Get my trade value</button>
       <a class="btn-ghost" href="#/trade/photos">Add photos of my trade</a>
     </div>
+    <div class="qr-handoff full">
+      <img src="/qr-trade.png" alt="QR code — scan to open this trade form on your phone" width="120" height="120" />
+      <p><strong>On a computer?</strong> Scan this with your phone to take the trade photos — the camera's on your phone, and good photos get you a firmer number, faster.</p>
+    </div>
     <p class="form-msg" id="trade-msg" role="status"></p>
     <div class="form-actions" id="trade-next" hidden>
       <a class="btn-dark" href="#/trade/photos">Now add photos — a firmer number, faster</a>
