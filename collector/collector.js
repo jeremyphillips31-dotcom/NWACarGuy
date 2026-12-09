@@ -49,46 +49,54 @@
   var MAX_PAGES_PER_SOURCE = 60; // safety stop (matches worker)
   var BATCH_SIZE = 100;          // rows per /push POST
 
-  // Sources per host — ACTIVE list (Jeremy, 2026-12-08): pull ONLY
-  // from the two group portals. lewiscars.com shows every store in
-  // the group (new + used, all makes); lewiscdjr.com is needed only
-  // for NEW CDJR, which lewiscars.com does not carry. Per-vehicle
-  // store attribution still comes from each row's accountId /
-  // accountName / URL slug (see ACCOUNT_STORES / storeFor) — the
-  // portals are group-wide, so the feed value is only a last-resort
-  // hint ('group' = no default store; 'cdjr' = the CDJR store).
+  // Sources per host — ACTIVE list (Jeremy, 2026-12-08, revised
+  // same evening after the portal trial): lewiscars.com new + used
+  // (the group portal carries every store except NEW CDJR — trial
+  // verified 405 new + 340 used via ddc), plus
+  // lewischryslerdodge.com NEW only for new CDJR — the proven
+  // store source (148 via ddc in run 3). lewiscdjr.com new was
+  // tried in the portal trial and collected 0 (config-missing;
+  // SRP fallback failed page 1) — it sits in the disabled block
+  // below. Per-vehicle store attribution still comes from each
+  // row's accountId / accountName / URL slug (see ACCOUNT_STORES
+  // / storeFor) — the portal is group-wide, so the feed value is
+  // only a last-resort hint ('group' = no default store; 'cdjr'
+  // = the CDJR store).
   var SOURCES_BY_HOST = {
     'www.lewiscars.com': [
       { site: 'www.lewiscars.com', condition: 'new', feed: 'group', label: 'Lewis Cars group portal new (all group stores)' },
       { site: 'www.lewiscars.com', condition: 'used', feed: 'group', label: 'Lewis Cars group portal used (all group stores)' }
     ],
-    'www.lewiscdjr.com': [
-      { site: 'www.lewiscdjr.com', condition: 'new', feed: 'cdjr', label: 'Lewis CDJR new (group CDJR portal)' }
+    'www.lewischryslerdodge.com': [
+      { site: 'www.lewischryslerdodge.com', condition: 'new', feed: 'cdjr', label: 'Lewis Chrysler Dodge Jeep Ram new' }
     ]
   };
   var ALL_SOURCES = [
     SOURCES_BY_HOST['www.lewiscars.com'][0],
     SOURCES_BY_HOST['www.lewiscars.com'][1],
-    SOURCES_BY_HOST['www.lewiscdjr.com'][0]
+    SOURCES_BY_HOST['www.lewischryslerdodge.com'][0]
   ];
 
   /* DISABLED fallback sources — the pre-2026-12-08 store-site list
-     (mirrors SOURCES in worker/src/index.js), plus lewiscdjr.com
-     used (lewiscars.com used already covers used CDJR). NOT in the
-     active list and NOT run. To revert to the store sites, point
-     SOURCES_BY_HOST / ALL_SOURCES at these entries again. */
+     (mirrors SOURCES in worker/src/index.js), plus both
+     lewiscdjr.com entries. NOT in the active list and NOT run.
+     To revert any source, point SOURCES_BY_HOST / ALL_SOURCES at
+     its entry again (one-line move).
+     lewiscdjr.com NEW is disabled after the 2026-12-08 portal
+     trial: "config-missing" (no DDC widget config discoverable
+     on the domain) and the SRP fallback failed page 1 with
+     "Failed to fetch" — 0 collected. lewiscdjr.com used stays
+     disabled because lewiscars.com used covers used CDJR. */
   var DISABLED_SOURCES_BY_HOST = {
     'www.springdale-ford.com': [
       { site: 'www.springdale-ford.com', condition: 'new', feed: 'shared', label: 'Springdale-area new (Springdale Ford + Lewis Ford Fayetteville + CDJR used feed)' },
       { site: 'www.springdale-ford.com', condition: 'used', feed: 'shared', label: 'Springdale-area used' }
     ],
-    'www.lewischryslerdodge.com': [
-      { site: 'www.lewischryslerdodge.com', condition: 'new', feed: 'cdjr', label: 'Lewis Chrysler Dodge Jeep Ram new' }
-    ],
     'www.lewisfarmington.com': [
       { site: 'www.lewisfarmington.com', condition: 'new', feed: 'farmington', label: 'Lewis Automotive Farmington new' }
     ],
     'www.lewiscdjr.com': [
+      { site: 'www.lewiscdjr.com', condition: 'new', feed: 'cdjr', label: 'Lewis CDJR new (group CDJR portal — failed in 2026-12-08 trial, disabled)' },
       { site: 'www.lewiscdjr.com', condition: 'used', feed: 'cdjr', label: 'Lewis CDJR used (covered by lewiscars.com used — disabled)' }
     ]
   };
