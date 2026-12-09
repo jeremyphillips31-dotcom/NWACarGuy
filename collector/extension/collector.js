@@ -8,6 +8,10 @@
 
        POST https://nwa-inventory-importer.jeremyphillips31.workers.dev/push
 
+   v1.2.1 (2026-12-08): the gallery pass banks its photo updates
+   every 25 vehicles during the run instead of writing once at the
+   very end, so an interrupted harvest loses minutes, not the run.
+
    v1.2.0 (2026-12-08): adds the gallery pass (full photo sets from
    each vehicle's own page — see the Gallery pass section) and the
    shouldAutoRun catch-up rule the extension's self-run mode uses
@@ -576,6 +580,7 @@
      ================================================================== */
   var GALLERY_PHOTO_CAP = 40;
   var GALLERY_BREAKER_LIMIT = 5; // consecutive page failures before stopping
+  var GALLERY_FLUSH_SIZE = 25;   // update rows banked per mid-run /push flush
 
   function storedPhotoCount(v) {
     if (!v) return 0;
@@ -732,7 +737,13 @@
      is injectable for tests; production pacing is 2.5–4.5s with
      jitter between page loads. Stops early after breakerLimit
      consecutive page failures. Photo updates are pushed through the
-     normal pushVehicles batches unless deps.push === false. */
+     normal pushVehicles batches unless deps.push === false — in
+     BANKED flushes of GALLERY_FLUSH_SIZE rows during the run (plus
+     a final flush for the remainder), never held to the very end:
+     an interrupted pass loses at most the rows gathered since the
+     last flush. (v1.2.0 pushed once after the loop; an hour into
+     the first live harvest the database still showed zero
+     galleries, and a closed tab would have lost the whole run.) */
   async function runGalleryPass(vehicles, deps, progress) {
     deps = deps || {};
     var sleepFn = typeof deps.sleep === 'function' ? deps.sleep : function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
@@ -748,6 +759,16 @@
       pushFailures: [], pushRejected: [], medianPhotosAfter: null
     };
     var updates = [];
+    async function flushUpdates() {
+      if (!updates.length) return;
+      var chunk = updates;
+      updates = [];
+      var res = await pushVehicles(chunk, progress);
+      summary.pushed += res.pushed;
+      summary.pushFailures = summary.pushFailures.concat(res.failures || []);
+      summary.pushRejected = summary.pushRejected.concat(res.rejected || []);
+      if (progress) progress({ type: 'gallery-flush', banked: summary.pushed, updates: chunk.length });
+    }
     var consecutiveFailures = 0;
     for (var i = 0; i < targets.length; i++) {
       var v = targets[i];
@@ -773,6 +794,7 @@
       var merged = mergeGalleryPhotos(stored, harvested);
       if (merged.improved) {
         updates.push(buildPhotoUpdateRow(v, merged.photos));
+        summary.updates++;
         v.photos = merged.photos;
         v.photo_url = merged.photos[0];
         summary.filled++;
@@ -780,19 +802,14 @@
         summary.keptStored++;
       }
       if (progress) progress({ type: 'gallery-vehicle', vehicle: v, harvested: harvested.length, stored: stored.length, improved: merged.improved, done: summary.visited + summary.failures.length, total: targets.length });
+      if (deps.push !== false && updates.length >= GALLERY_FLUSH_SIZE) await flushUpdates();
     }
     var counts = list.map(storedPhotoCount).sort(function (a, b) { return a - b; });
     if (counts.length) {
       var mid = Math.floor(counts.length / 2);
       summary.medianPhotosAfter = counts.length % 2 ? counts[mid] : (counts[mid - 1] + counts[mid]) / 2;
     }
-    summary.updates = updates.length;
-    if (deps.push !== false && updates.length) {
-      var res = await pushVehicles(updates, progress);
-      summary.pushed = res.pushed;
-      summary.pushFailures = res.failures;
-      summary.pushRejected = res.rejected || [];
-    }
+    if (deps.push !== false && updates.length) await flushUpdates();
     if (progress) progress({ type: 'gallery-done', summary: summary });
     return summary;
   }

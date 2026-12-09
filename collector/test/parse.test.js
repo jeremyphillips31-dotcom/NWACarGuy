@@ -567,6 +567,102 @@ assert.deepStrictEqual(shouldAutoRun({ enabled: true, lastSuccessAt: NOW - 3 * H
   assert.strictEqual(gb.stoppedEarly, true, 'breaker stops the pass');
   assert.strictEqual(gb.failures.length, 5, 'breaker trips at 5 consecutive failures, remaining vehicles untouched');
 
+  /* ---- v1.2.1: chunked gallery writes (banked flushes) ---- */
+  // pushVehicles calls the global fetch; stub it to observe every
+  // POST the pass makes. A flush is <= 25 rows — well under
+  // pushVehicles' own 100-row batches — so one flush is exactly one
+  // POST unless a retry intervenes.
+  const realFetch = global.fetch;
+  function stubFetch(handler) {
+    const calls = [];
+    global.fetch = async (url, opts) => {
+      const body = JSON.parse(opts.body);
+      calls.push(body);
+      return handler(calls.length, body);
+    };
+    return calls;
+  }
+  const okJson = (json) => ({ ok: true, status: 200, json: async () => json });
+  function improvingFleet(prefix, count) {
+    const vehicles = [];
+    const htmlByUrl = {};
+    for (let n = 1; n <= count; n++) {
+      const vin = prefix + n;
+      const url = 'https://x/vdp/' + vin + '.htm';
+      vehicles.push({ vin: vin, stock_number: prefix + 'S' + n, vehicle_url: url, photo_url: GX1, photos: [GX1], store: 'Springdale Ford' });
+      htmlByUrl[url] = '<html><head><script type="application/ld+json">' + JSON.stringify({
+        '@type': 'Car', vehicleIdentificationNumber: vin, image: [GX1, GX2, GX3]
+      }) + '</script></head><body></body></html>';
+    }
+    return { vehicles: vehicles, htmlByUrl: htmlByUrl };
+  }
+
+  // (a) 60 improving vehicles -> the push path is called per flush
+  // with chunk sizes 25 / 25 / 10, and the flush progress events
+  // report the running banked total.
+  {
+    const fleet = improvingFleet('C', 60);
+    const calls = stubFetch(async () => okJson({}));
+    const events = [];
+    const gc = await runGalleryPass(fleet.vehicles, {
+      sleep: async () => {},
+      fetchVdpHtml: async (url) => fleet.htmlByUrl[url]
+    }, (evt) => events.push(evt));
+    assert.deepStrictEqual(calls.map(b => b.length), [25, 25, 10], 'push called per flush with chunk sizes 25 / 25 / 10');
+    assert.strictEqual(gc.filled, 60);
+    assert.strictEqual(gc.updates, 60, 'summary counts every generated update row');
+    assert.strictEqual(gc.pushed, 60, 'summary pushed accumulates across flushes');
+    const flushes = events.filter(e => e.type === 'gallery-flush');
+    assert.deepStrictEqual(flushes.map(f => f.updates), [25, 25, 10], 'one flush event per flush');
+    assert.deepStrictEqual(flushes.map(f => f.banked), [25, 50, 60], 'flush events report the running banked total');
+  }
+
+  // (b) The breaker stops the pass, but chunks banked before the
+  // stop are already pushed and the remainder gathered so far is
+  // flushed on the way out — nothing is held hostage to the end.
+  {
+    const fleet = improvingFleet('B', 30);
+    const failers = [1, 2, 3, 4, 5, 6].map(n => ({
+      vin: 'BF' + n, stock_number: 'BF' + n, vehicle_url: 'https://x/vdp/BF' + n + '.htm', photo_url: GX1, photos: [GX1]
+    }));
+    const calls = stubFetch(async () => okJson({}));
+    const gbk = await runGalleryPass(fleet.vehicles.concat(failers), {
+      sleep: async () => {},
+      fetchVdpHtml: async (url) => {
+        if (fleet.htmlByUrl[url]) return fleet.htmlByUrl[url];
+        throw new Error('HTTP 503');
+      }
+    });
+    assert.strictEqual(gbk.stoppedEarly, true, 'breaker still stops the pass');
+    assert.strictEqual(gbk.failures.length, 5, 'breaker trips at 5 consecutive failures');
+    assert.deepStrictEqual(calls.map(b => b.length), [25, 5], 'earlier chunk banked mid-run; remainder flushed on the early stop');
+    assert.strictEqual(gbk.pushed, 30, 'all 30 filled galleries reached the site despite the early stop');
+  }
+
+  // (c) Pushed / rejected / failure totals accumulate across
+  // flushes: flush 1 is partially rejected by the importer, flush 2
+  // fails outright (both attempts), flush 3 is clean.
+  {
+    const fleet = improvingFleet('R', 60);
+    const calls = stubFetch(async (callNo, body) => {
+      if (callNo === 1) return okJson({ pushed: 24, failed: [{ vin: 'R7', error: 'row rejected by importer' }] });
+      if (callNo === 2 || callNo === 3) return { ok: false, status: 500, json: async () => ({}) };
+      return okJson({ pushed: body.length });
+    });
+    const gr = await runGalleryPass(fleet.vehicles, {
+      sleep: async () => {},
+      fetchVdpHtml: async (url) => fleet.htmlByUrl[url]
+    });
+    assert.strictEqual(calls.length, 4, 'three flushes, one retried: 4 POSTs total');
+    assert.strictEqual(gr.pushed, 34, 'pushed accumulates: 24 + 0 (failed flush) + 10');
+    assert.strictEqual(gr.pushRejected.length, 1, 'rejected rows accumulate across flushes');
+    assert.strictEqual(gr.pushRejected[0].vin, 'R7');
+    assert.strictEqual(gr.pushFailures.length, 1, 'failed flush recorded once');
+    assert.strictEqual(gr.pushFailures[0].count, 25, 'failed flush carried its 25 rows');
+    assert.strictEqual(gr.updates, 60, 'updates counts generated rows regardless of push outcome');
+  }
+  global.fetch = realFetch;
+
   console.log('parse.test.js — ALL ASSERTIONS PASSED');
 })().catch(e => { console.error(e); process.exit(1); });
 console.log('  vehicle 1:', v1.title, '| $' + v1.price, '|', v1.store);

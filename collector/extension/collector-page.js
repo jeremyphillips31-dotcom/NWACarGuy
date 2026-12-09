@@ -77,6 +77,8 @@
       line('  photos ' + evt.done + '/' + evt.total + ' — stock ' + (v.stock_number || '?') + ': ' + (evt.improved ? 'gallery filled (' + evt.harvested + ' photos found)' : 'kept stored photos (' + evt.stored + ')'), evt.improved ? 'ok' : '');
     } else if (evt.type === 'gallery-fail') {
       line('  photo page FAILED — stock ' + (evt.vehicle.stock_number || '?') + ': ' + evt.error, 'warn');
+    } else if (evt.type === 'gallery-flush') {
+      line('  banked — ' + evt.updates + ' galleries written to the site (' + evt.banked + ' so far)', 'ok');
     } else if (evt.type === 'gallery-done') {
       var s = evt.summary;
       line('GALLERY DONE — visited ' + s.visited + ', galleries filled ' + s.filled + ', kept stored ' + s.keptStored + ', failed ' + s.failures.length + (s.stoppedEarly ? ' — STOPPED EARLY after repeated page failures' : '') + (s.medianPhotosAfter != null ? ' — median photos per vehicle now ' + s.medianPhotosAfter : ''), s.failures.length || s.stoppedEarly ? 'warn' : 'ok');
