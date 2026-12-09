@@ -6,10 +6,17 @@
 <style>
   body { font-family: -apple-system, Helvetica, Arial, sans-serif; margin: 2rem auto; max-width: 44rem; padding: 0 1rem; color: #1a1a1a; }
   h1 { font-size: 1.3rem; }
+  h2 { font-size: 1.05rem; margin: 0 0 .5rem; }
   #log { background: #111; color: #eee; font: 12.5px/1.6 Menlo, Consolas, monospace; padding: 1rem; border-radius: 8px; min-height: 12rem; white-space: pre-wrap; }
   .err { color: #ff8080; }
   .ok { color: #9fd89f; }
   .warn { color: #ffb060; }
+  .panel { border: 1px solid #ccc; border-radius: 8px; padding: 1rem; margin: 1rem 0; }
+  .panel .row { margin: .3rem 0; }
+  .note { font-size: .85rem; color: #555; }
+  button { font-size: .95rem; padding: .5rem .9rem; margin: 0 .5rem .5rem 0; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  label.toggle { display: block; font-weight: 600; margin-bottom: .5rem; }
 </style>
 <!-- Load the shared collector core without auto-running it; this
      page drives it through the API for ALL sources at once. -->
@@ -19,6 +26,22 @@
 <body>
 <h1>NWA Car Guy — inventory collector</h1>
 <p>Collecting every Lewis Automotive source and pushing it to nwacarguy.com. Keep this tab open until it says DONE — you can close it after.</p>
+
+<div class="panel" id="run-panel">
+  <button type="button" id="collectBtn">Collect inventory now</button>
+  <button type="button" id="harvestBtn">Harvest photos — full galleries</button>
+  <div class="note">Collect runs automatically when this page opens (as always). Harvest photos visits each thin vehicle's own page and lifts its full photo gallery — it takes a while on a full inventory; vehicles that already have galleries are skipped, so re-running just tops up.</div>
+</div>
+
+<div class="panel" id="autorun-panel">
+  <h2>Automatic runs — dedicated laptop only</h2>
+  <label class="toggle"><input type="checkbox" id="autoRunToggle"> Enable automatic runs on this computer</label>
+  <div class="row">Last run: <span id="lastRun">—</span></div>
+  <div class="row">Last result: <span id="lastSummary">—</span></div>
+  <div class="row">Next run: <span id="nextRun">—</span></div>
+  <div class="note">Leave this OFF on your everyday computer. Turn it ON only on the spare laptop: while Chrome is open it will collect about every 3 hours, then top up photo galleries — and if Chrome was closed a while, it catches up on the next start. An automatically opened tab closes itself when the run finishes; a tab you opened never closes itself.</div>
+</div>
+
 <div id="log">Starting…</div>
 <script src="collector-page.js"></script>
 </body>

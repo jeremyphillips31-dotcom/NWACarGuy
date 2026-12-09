@@ -13,7 +13,7 @@
 */
 'use strict';
 const assert = require('node:assert');
-const { parseCards, sanePrice, storeFor, normalizeDdcItem, buildDdcBody, discoverDdcConfig, DDC_SITE_CONFIGS, toPushRow, isBlockedPhotoUrl, isUsablePhotoUrl, extractDdcPhotos, applySharedPhotoGuard } = require('../collector.js');
+const { parseCards, sanePrice, storeFor, normalizeDdcItem, buildDdcBody, discoverDdcConfig, DDC_SITE_CONFIGS, toPushRow, isBlockedPhotoUrl, isUsablePhotoUrl, extractDdcPhotos, applySharedPhotoGuard, extractVdpPhotos, planGalleryTargets, mergeGalleryPhotos, buildPhotoUpdateRow, shouldAutoRun, runGalleryPass, storedPhotoCount } = require('../collector.js');
 
 const fixtureVehicles = [
   {
@@ -464,7 +464,111 @@ for (let n = 7; n < 12; n++) {
   assert.strictEqual(guardRows[n].photo_url, SHARED5, 'URL on exactly 5 VINs is kept (row ' + n + ')');
 }
 
-console.log('parse.test.js — ALL ASSERTIONS PASSED');
+/* ---- v1.2.0: gallery pass (VDP extraction, merge safety, targets) ---- */
+const VDP_VIN = '1FTFW1E84VDP00001';
+const GX1 = 'https://pictures.dealer.com/l/lewisfordfd/1111/aaaa1111aaaa1111aaaa1111x.jpg';
+const GX2 = 'https://pictures.dealer.com/l/lewisfordfd/1111/bbbb2222bbbb2222bbbb2222x.jpg';
+const GX3 = 'https://pictures.dealer.com/l/lewisfordfd/1111/cccc3333cccc3333cccc3333x.jpg';
+const GX_CAROUSEL1 = 'https://pictures.dealer.com/l/lewisfordfd/2222/zzzz9999zzzz9999zzzz9999x.jpg';
+const GX_TRADE_BUTTON = 'https://pictures.dealer.com/l/lewisfordfd/1630/d845a129e6e99b98b46f206731eabcfbx.jpg';
+const GX_GUARANTEE = 'https://pictures.dealer.com/l/lewischryslerdodgecllc/1148/f45e0082a3a9fab741bc4de6ee065067x.jpg';
+const vdpHtml = '<html><head><script type="application/ld+json">' + JSON.stringify({
+  '@context': 'https://schema.org', '@type': 'Car',
+  vehicleIdentificationNumber: VDP_VIN,
+  image: ['https://pictures.dealer.com/l/lewisfordfd/1111/thumb_aaaa1111aaaa1111aaaa1111x.jpg', GX2, { '@type': 'ImageObject', url: GX3 }]
+}) + '</script></head><body>'
+  + '<img src="' + GX_CAROUSEL1 + '"><img src="' + GX_TRADE_BUTTON + '"><img src="' + GX_GUARANTEE + '">'
+  + '</body></html>';
+const galPhotos = extractVdpPhotos(vdpHtml, { vin: VDP_VIN });
+assert.deepStrictEqual(galPhotos, [GX1, GX2, GX3], 'structured gallery wins: JSON-LD photos only, thumb_ stripped, ImageObject unwrapped');
+assert.ok(!galPhotos.includes(GX_CAROUSEL1), 'similar-vehicle carousel photo is NOT swept in when structured data has the gallery');
+assert.ok(!galPhotos.includes(GX_TRADE_BUTTON) && !galPhotos.includes(GX_GUARANTEE), 'blocklist graphics excluded from the harvest');
+
+// Fallback: no JSON-LD -> June sweep, cleaned (query stripped,
+// duplicates out, logo + guarantee + thumbnail paths dropped).
+const sweepHtml = '<html><body>'
+  + '<img src="' + GX1 + '?v=2"><img src="' + GX1 + '"><img src="' + GX2 + '">'
+  + '<img src="' + GX_GUARANTEE + '"><img src="https://pictures.dealer.com/l/lewisfordfd/1111/logo-store.png">'
+  + '<img src="https://pictures.dealer.com/l/lewisfordfd/1111/thumbnail_tiny.jpg">'
+  + '</body></html>';
+assert.deepStrictEqual(extractVdpPhotos(sweepHtml, { vin: VDP_VIN }), [GX1, GX2], 'fallback sweep: cleaned, deduped, blocklisted');
+
+// Merge safety: a worse harvest never replaces a better stored set.
+const storedOne = [GX1];
+const mergedUp = mergeGalleryPhotos(storedOne, [GX1, GX2, GX3]);
+assert.strictEqual(mergedUp.improved, true, 'larger harvest improves');
+assert.deepStrictEqual(mergedUp.photos, [GX1, GX2, GX3]);
+const storedFive = [GX1, GX2, GX3, GX_CAROUSEL1, 'https://pictures.dealer.com/l/lewisfordfd/1111/dddd4444dddd4444dddd4444x.jpg'];
+const mergedDown = mergeGalleryPhotos(storedFive, [GX2]);
+assert.strictEqual(mergedDown.improved, false, 'smaller harvest does NOT replace a bigger stored set');
+assert.deepStrictEqual(mergedDown.photos, storedFive, 'stored set kept verbatim');
+const mergedLead = mergeGalleryPhotos([GX3], [GX1, GX2]);
+assert.strictEqual(mergedLead.photos[0], GX3, 'stored lead photo preserved at the front when the harvest lacks it');
+
+// Targets + update rows.
+const targetRows = [
+  { vin: 'V1', vehicle_url: 'https://x/1.htm', photo_url: GX1, photos: [GX1] },
+  { vin: 'V2', vehicle_url: 'https://x/2.htm', photo_url: GX1, photos: storedFive },
+  { vin: 'V3', vehicle_url: null, photo_url: null, photos: null },
+  { vin: 'V4', vehicle_url: 'https://x/4.htm', photo_url: null, photos: null }
+];
+assert.deepStrictEqual(planGalleryTargets(targetRows).map(r => r.vin), ['V1', 'V4'], 'targets: thin + has URL only');
+const updRow = buildPhotoUpdateRow({ vin: 'V1', store: 'Springdale Ford', price: 999 }, [GX1, GX2]);
+assert.deepStrictEqual(Object.keys(updRow).sort(), ['is_active', 'photo_url', 'photos', 'store', 'vin'], 'photo update row touches photo fields only');
+assert.strictEqual(updRow.photo_url, GX1);
+assert.strictEqual(storedPhotoCount({ photos: [GX1, GX2] }), 2);
+assert.strictEqual(storedPhotoCount({ photo_url: GX1 }), 1);
+assert.strictEqual(storedPhotoCount({}), 0);
+
+/* ---- v1.2.0: auto-run catch-up decision ---- */
+const H = 60 * 60 * 1000;
+const NOW = 10 * 24 * H;
+assert.deepStrictEqual(shouldAutoRun({ enabled: false, lastSuccessAt: null, now: NOW }), { run: false, reason: 'disabled' });
+assert.deepStrictEqual(shouldAutoRun({ enabled: true, lastSuccessAt: null, now: NOW }), { run: true, reason: 'never-ran' }, 'never ran -> run');
+assert.deepStrictEqual(shouldAutoRun({ enabled: true, lastSuccessAt: NOW - 5 * H, now: NOW }), { run: true, reason: 'stale' }, 'stale (>4h) -> run');
+assert.deepStrictEqual(shouldAutoRun({ enabled: true, lastSuccessAt: NOW - 3 * H, now: NOW }), { run: false, reason: 'fresh' }, '3h old with a 4h bar -> skip (fresh)');
+assert.deepStrictEqual(shouldAutoRun({ enabled: true, lastSuccessAt: NOW - 1 * H, now: NOW }), { run: false, reason: 'recent' }, 'inside the minimum interval -> skip (recent)');
+assert.deepStrictEqual(shouldAutoRun({ enabled: true, lastSuccessAt: NOW - 3 * H, now: NOW, staleAfterMs: 2.5 * H }), { run: true, reason: 'stale' }, 'alarm cadence: 3h old under a 2.5h bar -> run');
+
+/* ---- v1.2.0: gallery pass end-to-end (fixture fetcher) ---- */
+(async function () {
+  const passVehicles = [
+    { vin: 'PV1', stock_number: 'P1', vehicle_url: 'https://x/p1.htm', photo_url: GX1, photos: [GX1], store: 'Springdale Ford' },
+    { vin: 'PV2', stock_number: 'P2', vehicle_url: 'https://x/p2.htm', photo_url: GX2, photos: [GX2], store: 'Springdale Ford' },
+    { vin: 'PV3', stock_number: 'P3', vehicle_url: null, photo_url: null, photos: null, store: 'Springdale Ford' }
+  ];
+  const passHtml = '<html><head><script type="application/ld+json">' + JSON.stringify({
+    '@type': 'Car', vehicleIdentificationNumber: 'PV1', image: [GX1, GX2, GX3]
+  }) + '</script></head><body></body></html>';
+  const g = await runGalleryPass(passVehicles, {
+    push: false, sleep: async () => {},
+    fetchVdpHtml: async (url) => {
+      if (url.includes('p1')) return passHtml;
+      throw new Error('HTTP 404');
+    }
+  });
+  assert.strictEqual(g.targets, 2, 'two thin vehicles with URLs targeted');
+  assert.strictEqual(g.visited, 1);
+  assert.strictEqual(g.filled, 1, 'one gallery filled');
+  assert.strictEqual(g.failures.length, 1, 'one failure recorded');
+  assert.strictEqual(g.failures[0].stock_number, 'P2', 'failure listed by stock number');
+  assert.strictEqual(g.skippedNoUrl, 1);
+  assert.strictEqual(passVehicles[0].photos.length, 3, 'vehicle row updated in place with the gallery');
+  assert.strictEqual(g.medianPhotosAfter, 1, 'median across [3,1,0] is 1');
+
+  // Circuit breaker: five consecutive failures stop the pass.
+  const failVehicles = [1, 2, 3, 4, 5, 6, 7].map(n => ({
+    vin: 'FV' + n, stock_number: 'F' + n, vehicle_url: 'https://x/f' + n + '.htm', photo_url: GX1, photos: [GX1]
+  }));
+  const gb = await runGalleryPass(failVehicles, {
+    push: false, sleep: async () => {},
+    fetchVdpHtml: async () => { throw new Error('HTTP 503'); }
+  });
+  assert.strictEqual(gb.stoppedEarly, true, 'breaker stops the pass');
+  assert.strictEqual(gb.failures.length, 5, 'breaker trips at 5 consecutive failures, remaining vehicles untouched');
+
+  console.log('parse.test.js — ALL ASSERTIONS PASSED');
+})().catch(e => { console.error(e); process.exit(1); });
 console.log('  vehicle 1:', v1.title, '| $' + v1.price, '|', v1.store);
 console.log('  vehicle 2:', v2.title, '| price', v2.price, '|', v2.store);
 console.log('  vehicle 3:', v3.title, '| $' + v3.price, '|', v3.store);

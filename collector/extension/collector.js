@@ -8,6 +8,11 @@
 
        POST https://nwa-inventory-importer.jeremyphillips31.workers.dev/push
 
+   v1.2.0 (2026-12-08): adds the gallery pass (full photo sets from
+   each vehicle's own page — see the Gallery pass section) and the
+   shouldAutoRun catch-up rule the extension's self-run mode uses
+   on Jeremy's dedicated laptop.
+
    v2 (2026-12-07): the preferred collection mode asks the site's
    own inventory data service (the Dealer.com "ws-inv-data" API —
    the June 2026 approach, ported from the recovered springdalefordai
@@ -535,6 +540,263 @@
     return { droppedUrls: dropped.size, affectedVehicles: affected };
   }
 
+  /* ==================================================================
+     Gallery pass — full photo sets from each vehicle's own page (VDP)
+     ==================================================================
+     The listing payload carries exactly ONE real photo per vehicle
+     (verified 2026-12-08: 827/902 vehicles at exactly 1). The full
+     gallery (typically 20-40 photos) lives on the vehicle's own
+     detail page. This pass visits each thin vehicle's VDP and lifts
+     the gallery into the site.
+
+     Extraction is adapted from Jeremy's June 2026 extension
+     ("Springdale Ford AI Helper", scrapePhotoLinks in
+     june-extension/popup.js): regex the page HTML for
+     pictures.dealer.com .jpg URLs, strip query strings, drop
+     thumbnail/small/icon/logo URLs, dedupe. June's version ran
+     UNSCOPED — a VDP also embeds OTHER vehicles' photos in its
+     similar-vehicle carousels, and a hand-checked ZIP download
+     could shrug that off; an automated pass over ~900 vehicles
+     cannot. So the harvest is scoped, in order:
+       1. The page's JSON-LD structured data for THIS vehicle
+          (object whose vehicleIdentificationNumber matches the
+          VIN; the same source the worker's parseVDP trusts). Two
+          or more photos there = the gallery; the sweep never runs.
+       2. Only when structured data is missing/thin, June's sweep —
+          with the photo blocklist applied on top of June's filters.
+     Every candidate passes isUsablePhotoUrl (blocklist included),
+     thumb_ is stripped to the full-size URL, payload order is kept,
+     cap 40.
+
+     Data safety: a harvest NEVER replaces a stored set with a
+     smaller one (mergeGalleryPhotos), and updates reach the
+     database as minimal /push rows (vin + photo_url + photos +
+     store) — the same shape the worker's own VDP enrichment uses,
+     so no other column is touched.
+     ================================================================== */
+  var GALLERY_PHOTO_CAP = 40;
+  var GALLERY_BREAKER_LIMIT = 5; // consecutive page failures before stopping
+
+  function storedPhotoCount(v) {
+    if (!v) return 0;
+    if (Array.isArray(v.photos)) return v.photos.filter(Boolean).length;
+    return v.photo_url ? 1 : 0;
+  }
+
+  function storedPhotosOf(v) {
+    if (v && Array.isArray(v.photos) && v.photos.filter(Boolean).length) return v.photos.filter(Boolean);
+    return v && v.photo_url ? [v.photo_url] : [];
+  }
+
+  // One candidate URL -> its clean full-size form, or null. June's
+  // filters (thumbnail/small/icon/logo substrings) run AFTER thumb_
+  // stripping, so a thumb_-prefixed real photo survives as its
+  // full-size self while true thumbnail paths are still dropped.
+  function normalizeGalleryUrl(raw) {
+    var s = null;
+    if (typeof raw === 'string') s = raw;
+    else if (raw && typeof raw === 'object') s = ddcValue(raw) || (typeof raw.contentUrl === 'string' ? raw.contentUrl : null);
+    if (!s) return null;
+    s = String(s).replace(/&amp;/g, '&').split('?')[0];
+    s = stripThumb(s);
+    var lower = s.toLowerCase();
+    if (lower.includes('thumbnail') || lower.includes('small') || lower.includes('icon')) return null;
+    if (!isUsablePhotoUrl(s)) return null; // blocklist + logo/button patterns + extension check
+    return s;
+  }
+
+  // Find this vehicle's image list in the page's JSON-LD. Prefers the
+  // object whose VIN matches; falls back to the largest Car/Product
+  // image set on the page. Returns raw image values (un-normalized).
+  function findLdVehicleImages(html, vin) {
+    var blocks = [...String(html).matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/gi)].map(function (x) { return x[1]; });
+    var byVin = null;
+    var biggest = null;
+    function imagesOf(obj) {
+      if (!obj || typeof obj !== 'object' || obj.image == null) return null;
+      return Array.isArray(obj.image) ? obj.image : [obj.image];
+    }
+    function visit(node, depth) {
+      if (!node || typeof node !== 'object' || depth > 6) return;
+      if (Array.isArray(node)) { for (var i = 0; i < node.length; i++) visit(node[i], depth + 1); return; }
+      var imgs = imagesOf(node);
+      if (imgs) {
+        var objVin = node.vehicleIdentificationNumber || node.vin || null;
+        if (vin && objVin && String(objVin).toUpperCase() === String(vin).toUpperCase()) {
+          if (!byVin || imgs.length > byVin.length) byVin = imgs;
+        }
+        var type = String(node['@type'] || '');
+        if (/car|product|vehicle/i.test(type) && (!biggest || imgs.length > biggest.length)) biggest = imgs;
+      }
+      var keys = Object.keys(node);
+      for (var k = 0; k < keys.length; k++) {
+        if (keys[k] !== 'image') visit(node[keys[k]], depth + 1);
+      }
+    }
+    for (var b = 0; b < blocks.length; b++) {
+      var data;
+      try { data = JSON.parse(blocks[b]); } catch (e) { continue; }
+      visit(data, 0);
+    }
+    return byVin || biggest || [];
+  }
+
+  // Extract a vehicle's full gallery from its VDP HTML.
+  function extractVdpPhotos(html, vehicle) {
+    if (!html) return [];
+    var fixed = String(html).replace(/\\\//g, '/').replace(/&amp;/g, '&');
+    var out = [];
+    function add(raw) {
+      var u = normalizeGalleryUrl(raw);
+      if (u && !out.includes(u)) out.push(u);
+    }
+    // 1 — structured data for this vehicle.
+    var structuredRaw = findLdVehicleImages(fixed, vehicle && vehicle.vin);
+    for (var i = 0; i < structuredRaw.length; i++) add(structuredRaw[i]);
+    if (out.length >= 2) return out.slice(0, GALLERY_PHOTO_CAP);
+    // 2 — June's broad sweep (fallback only; carousel photos from
+    // other vehicles can ride along here — the structured path
+    // above is the scoped one and wins whenever it has the goods).
+    var swept = [];
+    var matches = fixed.match(/https:\/\/pictures\.dealer\.com\/[^"'<>\\\s]+?\.jpg/gi) || [];
+    for (var j = 0; j < matches.length; j++) {
+      var u2 = normalizeGalleryUrl(matches[j]);
+      if (u2 && !swept.includes(u2)) swept.push(u2);
+    }
+    return (swept.length > out.length ? swept : out).slice(0, GALLERY_PHOTO_CAP);
+  }
+
+  // Vehicles the pass should visit: has a page URL and a thin stored
+  // set (<= 1 photo). A vehicle already carrying a gallery is
+  // skipped — which is also what makes an interrupted run resumable.
+  function planGalleryTargets(vehicles) {
+    return (vehicles || []).filter(function (v) {
+      return !!(v && v.vehicle_url) && storedPhotoCount(v) <= 1;
+    });
+  }
+
+  // Merge rule: the harvested set wins only when it is LARGER than
+  // the stored set. The stored lead photo is preserved at the front
+  // when the harvest doesn't contain it (it is this vehicle's one
+  // proven photo). Returns { photos, improved }.
+  function mergeGalleryPhotos(storedPhotos, harvestedPhotos) {
+    var stored = (Array.isArray(storedPhotos) ? storedPhotos : []).filter(Boolean);
+    var merged = (Array.isArray(harvestedPhotos) ? harvestedPhotos : []).filter(Boolean).slice();
+    var lead = stored[0];
+    if (lead && !merged.includes(lead)) merged.unshift(lead);
+    merged = merged.slice(0, GALLERY_PHOTO_CAP);
+    if (merged.length > stored.length) return { photos: merged, improved: true };
+    return { photos: stored, improved: false };
+  }
+
+  // Minimal /push row for a photo update — vin + photo fields +
+  // store only, so the upsert touches nothing else on the row.
+  function buildPhotoUpdateRow(vehicle, photos) {
+    var list = (Array.isArray(photos) ? photos : []).filter(Boolean);
+    var row = {
+      vin: vehicle.vin,
+      photo_url: list.length ? list[0] : null,
+      photos: list.length ? list.slice() : null,
+      is_active: true
+    };
+    if (vehicle.store) row.store = vehicle.store;
+    return row;
+  }
+
+  /* Auto-run catch-up decision (pure; the extension's background
+     worker and page both consult the same rule):
+       disabled            -> never run
+       ran < minInterval   -> skip (an alarm + a startup catch-up
+                              must not double-fire)
+       never ran           -> run
+       last success stale  -> run (default: older than ~4 hours)
+       otherwise           -> skip (fresh) */
+  var AUTORUN_STALE_MS = 4 * 60 * 60 * 1000;
+  var AUTORUN_MIN_INTERVAL_MS = 2.5 * 60 * 60 * 1000;
+  function shouldAutoRun(opts) {
+    opts = opts || {};
+    if (!opts.enabled) return { run: false, reason: 'disabled' };
+    var now = typeof opts.now === 'number' ? opts.now : Date.now();
+    var last = typeof opts.lastSuccessAt === 'number' && opts.lastSuccessAt > 0 ? opts.lastSuccessAt : null;
+    var staleMs = typeof opts.staleAfterMs === 'number' ? opts.staleAfterMs : AUTORUN_STALE_MS;
+    var minMs = typeof opts.minIntervalMs === 'number' ? opts.minIntervalMs : AUTORUN_MIN_INTERVAL_MS;
+    if (last !== null && now - last < minMs) return { run: false, reason: 'recent' };
+    if (last === null) return { run: true, reason: 'never-ran' };
+    if (now - last >= staleMs) return { run: true, reason: 'stale' };
+    return { run: false, reason: 'fresh' };
+  }
+
+  /* Run the gallery pass over a vehicle list. deps.fetchVdpHtml(url)
+     returns the VDP's HTML (the extension page supplies a
+     background-tab fetcher; tests supply fixtures). deps.sleep(ms)
+     is injectable for tests; production pacing is 2.5–4.5s with
+     jitter between page loads. Stops early after breakerLimit
+     consecutive page failures. Photo updates are pushed through the
+     normal pushVehicles batches unless deps.push === false. */
+  async function runGalleryPass(vehicles, deps, progress) {
+    deps = deps || {};
+    var sleepFn = typeof deps.sleep === 'function' ? deps.sleep : function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+    var minDelay = typeof deps.delayMinMs === 'number' ? deps.delayMinMs : 2500;
+    var maxDelay = typeof deps.delayMaxMs === 'number' ? deps.delayMaxMs : 4500;
+    var breakerLimit = typeof deps.breakerLimit === 'number' ? deps.breakerLimit : GALLERY_BREAKER_LIMIT;
+    var list = Array.isArray(vehicles) ? vehicles : [];
+    var targets = planGalleryTargets(list);
+    var summary = {
+      targets: targets.length, visited: 0, filled: 0, keptStored: 0,
+      skippedNoUrl: list.filter(function (v) { return v && !v.vehicle_url && storedPhotoCount(v) <= 1; }).length,
+      failures: [], stoppedEarly: false, updates: 0, pushed: 0,
+      pushFailures: [], pushRejected: [], medianPhotosAfter: null
+    };
+    var updates = [];
+    var consecutiveFailures = 0;
+    for (var i = 0; i < targets.length; i++) {
+      var v = targets[i];
+      if (i > 0) await sleepFn(minDelay + Math.random() * Math.max(0, maxDelay - minDelay));
+      var html = null;
+      var failError = null;
+      try {
+        html = await deps.fetchVdpHtml(v.vehicle_url);
+        if (!html) failError = new Error('empty page');
+      } catch (e) { failError = e; }
+      if (failError) {
+        consecutiveFailures++;
+        var ferr = { vin: v.vin, stock_number: v.stock_number || null, error: String(failError && failError.message || failError).slice(0, 200) };
+        summary.failures.push(ferr);
+        if (progress) progress({ type: 'gallery-fail', vehicle: v, error: ferr.error });
+        if (consecutiveFailures >= breakerLimit) { summary.stoppedEarly = true; break; }
+        continue;
+      }
+      consecutiveFailures = 0;
+      summary.visited++;
+      var harvested = extractVdpPhotos(html, v);
+      var stored = storedPhotosOf(v);
+      var merged = mergeGalleryPhotos(stored, harvested);
+      if (merged.improved) {
+        updates.push(buildPhotoUpdateRow(v, merged.photos));
+        v.photos = merged.photos;
+        v.photo_url = merged.photos[0];
+        summary.filled++;
+      } else {
+        summary.keptStored++;
+      }
+      if (progress) progress({ type: 'gallery-vehicle', vehicle: v, harvested: harvested.length, stored: stored.length, improved: merged.improved, done: summary.visited + summary.failures.length, total: targets.length });
+    }
+    var counts = list.map(storedPhotoCount).sort(function (a, b) { return a - b; });
+    if (counts.length) {
+      var mid = Math.floor(counts.length / 2);
+      summary.medianPhotosAfter = counts.length % 2 ? counts[mid] : (counts[mid - 1] + counts[mid]) / 2;
+    }
+    summary.updates = updates.length;
+    if (deps.push !== false && updates.length) {
+      var res = await pushVehicles(updates, progress);
+      summary.pushed = res.pushed;
+      summary.pushFailures = res.failures;
+      summary.pushRejected = res.rejected || [];
+    }
+    if (progress) progress({ type: 'gallery-done', summary: summary });
+    return summary;
+  }
+
   /* Store fallback #2 for DDC rows: accountName patterns.
      PATTERNED — written from the store names themselves, not yet
      observed live (see the ACCOUNT_STORES comment for the evidence
@@ -1022,7 +1284,7 @@
      Run a list of sources end to end: collect each, push each.
      Returns a summary object (also what the Mac runner logs).
      ------------------------------------------------------------------ */
-  async function runSources(sources, progress) {
+  async function runSources(sources, progress, opts) {
     var summary = { sources: [], totalCollected: 0, totalPushed: 0, totalRejected: 0, failures: [], rejected: [], stores: {}, photoGuard: null };
     var pending = []; // { source, entry, vehicles } — pushed after the guard
     // Phase 1 — collect every source first. The shared-photo guard
@@ -1063,6 +1325,10 @@
     for (var p = 0; p < pending.length; p++) allRows.push(...pending[p].vehicles);
     summary.photoGuard = applySharedPhotoGuard(allRows);
     if (progress) progress({ type: 'photo-guard', guard: summary.photoGuard });
+    // The extension page's gallery pass needs the collected rows
+    // themselves; opt-in only, so the Mac runner's logged summary
+    // stays small.
+    if (opts && opts.keepVehicles) summary.vehicles = allRows;
     // Phase 3 — push each source's (now guarded) rows.
     for (var q = 0; q < pending.length; q++) {
       var pend = pending[q];
@@ -1210,6 +1476,13 @@
     extractDdcPhotos: extractDdcPhotos,
     findDdcPhotoUrl: findDdcPhotoUrl,
     applySharedPhotoGuard: applySharedPhotoGuard,
+    storedPhotoCount: storedPhotoCount,
+    extractVdpPhotos: extractVdpPhotos,
+    planGalleryTargets: planGalleryTargets,
+    mergeGalleryPhotos: mergeGalleryPhotos,
+    buildPhotoUpdateRow: buildPhotoUpdateRow,
+    shouldAutoRun: shouldAutoRun,
+    runGalleryPass: runGalleryPass,
     buildDdcBody: buildDdcBody,
     discoverDdcConfig: discoverDdcConfig,
     DDC_SITE_CONFIGS: DDC_SITE_CONFIGS,

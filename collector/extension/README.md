@@ -10,11 +10,23 @@ bundle every file they load, so the copy is unavoidable; if
 Everything else in this folder is extension-only plumbing:
 
 - `manifest.json` — Manifest V3; host permissions for the three dealer
-  domains plus the importer endpoint, and a toolbar button.
+  domains plus the importer endpoint, a toolbar button, and (v1.2.0)
+  the storage/alarms/scripting permissions the self-run mode and the
+  gallery pass need.
 - `background.js` — the button opens `collector.html` in a new tab.
+  It also runs the v1.2.0 self-run scheduler: an alarm every ~3 hours
+  plus a startup catch-up check open the collector page flagged
+  `?autorun=1` when (and only when) the auto-run toggle is on.
 - `collector.html` / `collector-page.js` — the results page. It loads
   the core with auto-run disabled and runs ALL sources at once,
   showing progress on the page. Running from an extension page is what
   lets the fetches cross origins: the host permissions cover them.
+  v1.2.0 adds the "Harvest photos" button (the core's gallery pass,
+  driven through background tabs) and the auto-run status panel; a
+  page the background worker opened in auto-run mode closes its own
+  tab when the run finishes — a manually opened page never does.
+
+The dedicated-laptop setup pack (plain-language checklist, Task
+Scheduler keep-alive) lives in `../windows-setup/`.
 
 Install steps live in `../INSTALL.md`.
