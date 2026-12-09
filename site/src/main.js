@@ -954,7 +954,6 @@ function paintVehiclePage() {
           <a class="btn-dark" href="${telHref}">Call ${PHONE}</a>
         </div>
         ${rows.length ? `<div class="spec-grid">${rows.map(([label, val]) => `<div class="spec"><b>${esc(label)}</b><span>${esc(val)}</span></div>`).join('')}</div>` : ''}
-        ${v.vehicle_url ? `<p class="sticker-line"><a class="sticker-link" target="_blank" rel="noopener" href="${esc(v.vehicle_url)}">View window sticker details</a></p>` : ''}
       </div>
     </section>
     ${feats.length ? `

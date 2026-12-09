@@ -185,8 +185,6 @@ h2.section { max-width: 1080px; margin: 42px auto 0; padding: 0 20px; font-size:
 .spec { border-top: 1px solid var(--line); padding-top: 8px; }
 .spec b { display: block; font-size: 11.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted-2); margin-bottom: 3px; }
 .spec span { font-size: 15.5px; color: var(--ink-soft); }
-.sticker-line { margin: 20px 0 0; }
-.sticker-link { font-size: 13px; color: var(--muted); }
 .features-block { margin-top: 34px; }
 .features-block h2 { font-size: 24px; margin: 0 0 10px; }
 .features-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 6px 26px; }
