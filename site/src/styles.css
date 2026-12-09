@@ -267,6 +267,8 @@ footer.site-footer .fine { margin-top: 16px; font-size: 12px; color: #8b95a1; ma
 .trade-form .full { grid-column: 1 / -1; }
 .trade-form .consent { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 14px; }
 .trade-form .consent input { width: auto; }
+.trade-form .legal-links { margin: 0; font-size: 13px; }
+.trade-form .legal-links a { font-weight: 600; }
 .form-msg { grid-column: 1 / -1; margin: 0; font-weight: 600; line-height: 1.5; }
 .form-actions { grid-column: 1 / -1; display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
 .qr-handoff { grid-column: 1 / -1; display: flex; align-items: center; gap: 16px; border: 1px solid var(--line-warm); background: var(--bg-soft); border-radius: var(--radius); padding: 14px 16px; }

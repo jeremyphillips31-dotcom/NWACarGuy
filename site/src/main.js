@@ -1041,6 +1041,7 @@ function renderTrade() {
       </select>
     </label>
     <label class="consent full"><input type="checkbox" name="text_consent" required /> Text me about my trade.</label>
+    <p class="legal-links full"><a href="https://nwacarguy.com/privacy">Privacy Policy</a> &middot; <a href="https://nwacarguy.com/terms">Terms &amp; Conditions</a></p>
     <div class="form-actions">
       <button class="btn-amber" type="submit">Get my trade value</button>
       <a class="btn-ghost" href="#/trade/photos">Add photos of my trade</a>
