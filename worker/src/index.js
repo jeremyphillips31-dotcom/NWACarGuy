@@ -266,6 +266,49 @@ async function upsertIsolating(env, batch) {
   }
 }
 
+// Gallery guard: a write must never SHRINK a vehicle's stored photo
+// gallery. The collector's base pass carries only the lead photo, so a
+// cold full pass — e.g. the first run after the runner laptop restarts
+// — used to overwrite 20+ photo galleries with a single image, and the
+// gallery harvest then spent hours refilling them (seen live
+// 2026-12-09: 913 vehicles dropped to <=1 photo in one restart pass).
+// Rule, applied to every batch right before it is posted: when the
+// stored gallery is longer than the incoming photos array, keep the
+// stored photos + photo_url. A row may opt out with
+// photos_force: true (intentional gallery clears); the flag is
+// stripped here — it is not a table column. Fails open: if the stored
+// state cannot be read, the batch goes through unguarded rather than
+// blocking the import.
+async function applyGalleryGuard(env, batch) {
+  const vins = [];
+  for (const row of batch) {
+    if (row.photos_force === true) row.__photosForce = true;
+    delete row.photos_force;
+    if (row && row.vin && 'photos' in row) vins.push(row.vin);
+  }
+  if (!vins.length) return;
+  let stored;
+  try {
+    const rows = await sbFetch(env, `/rest/v1/vehicles?select=vin,photos,photo_url&vin=in.(${vins.join(',')})`);
+    stored = new Map(rows.map(r => [r.vin, r]));
+  } catch (e) {
+    return;
+  }
+  for (const row of batch) {
+    const force = row.__photosForce;
+    delete row.__photosForce;
+    if (force || !row.vin || !('photos' in row)) continue;
+    const cur = stored.get(row.vin);
+    if (!cur) continue;
+    const have = Array.isArray(cur.photos) ? cur.photos.length : 0;
+    const incoming = Array.isArray(row.photos) ? row.photos.length : 0;
+    if (have > incoming) {
+      row.photos = cur.photos;
+      row.photo_url = cur.photo_url;
+    }
+  }
+}
+
 async function supabaseUpsert(env, vehicles) {
   let pushed = 0;
   const failed = [];
@@ -283,6 +326,7 @@ async function supabaseUpsert(env, vehicles) {
     const keyUnion = new Set();
     for (const row of batch) for (const k of Object.keys(row)) keyUnion.add(k);
     for (const row of batch) for (const k of keyUnion) if (!(k in row)) row[k] = null;
+    await applyGalleryGuard(env, batch);
     try {
       await postVehicleBatch(env, batch);
       pushed += batch.length;
