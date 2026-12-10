@@ -13,6 +13,9 @@
 //      background tab flagged ?autorun=1. The PAGE does the actual
 //      work (collect + gallery top-up) and closes its own tab when
 //      finished; the worker never collects anything itself.
+//      v1.2.2: the same decision also honors the cross-run overlap
+//      lock (chrome.storage: nwaRunLock) — while any run's
+//      heartbeat is fresh, no auto-run tab is opened at all.
 //
 // The toggle lives on the collector page. Jeremy's everyday Mac
 // keeps it off and stays exactly as manual as v1; the laptop turns
@@ -40,27 +43,30 @@ chrome.alarms.onAlarm.addListener(function (alarm) {
 
 // Mirrors NWACollector.shouldAutoRun (collector.js) — used only if
 // importScripts ever fails; keep the thresholds in step.
-function decideAutoRun(enabled, lastSuccessAt, now, staleAfterMs) {
+function decideAutoRun(enabled, lastSuccessAt, now, staleAfterMs, runLock) {
   if (self.NWACollector && self.NWACollector.shouldAutoRun) {
     return self.NWACollector.shouldAutoRun({
-      enabled: enabled, lastSuccessAt: lastSuccessAt, now: now, staleAfterMs: staleAfterMs
+      enabled: enabled, lastSuccessAt: lastSuccessAt, now: now, staleAfterMs: staleAfterMs, runLock: runLock
     });
   }
   if (!enabled) return { run: false, reason: 'disabled' };
+  // v1.2.2 overlap lock mirror: a stamp heartbeated within the
+  // last 3 minutes means a run is live — never open a second one.
+  if (runLock && typeof runLock.heartbeatAt === 'number' && now - runLock.heartbeatAt < 3 * 60 * 1000) return { run: false, reason: 'locked' };
   if (!lastSuccessAt) return { run: true, reason: 'never-ran' };
-  if (now - lastSuccessAt < 2.5 * 60 * 60 * 1000) return { run: false, reason: 'recent' };
-  if (now - lastSuccessAt >= (typeof staleAfterMs === 'number' ? staleAfterMs : 4 * 60 * 60 * 1000)) return { run: true, reason: 'stale' };
+  if (now - lastSuccessAt < 20 * 60 * 60 * 1000) return { run: false, reason: 'recent' };
+  if (now - lastSuccessAt >= (typeof staleAfterMs === 'number' ? staleAfterMs : 22 * 60 * 60 * 1000)) return { run: true, reason: 'stale' };
   return { run: false, reason: 'fresh' };
 }
 
 function maybeAutoRun(trigger) {
-  chrome.storage.local.get(['nwaAutoRunEnabled', 'nwaLastSuccessAt'], function (saved) {
-    // Startup is the catch-up path: the full ~4h staleness rule.
-    // The alarm already ticks every ~3h, so its staleness bar is
-    // the ~2.5h minimum interval — otherwise a 3h cadence could
-    // never fire under a 4h rule.
-    var staleAfterMs = trigger === 'alarm' ? 2.5 * 60 * 60 * 1000 : undefined;
-    var decision = decideAutoRun(!!saved.nwaAutoRunEnabled, saved.nwaLastSuccessAt || null, Date.now(), staleAfterMs);
+  chrome.storage.local.get(['nwaAutoRunEnabled', 'nwaLastSuccessAt', 'nwaRunLock'], function (saved) {
+    // Once-a-day cadence (Jeremy, 2026-12-09): alarm and startup
+    // both use the collector's own ~22h staleness rule — the alarm
+    // still ticks every ~3h but now just checks, and startup is the
+    // catch-up path when the laptop slept or was off past the bar.
+    var staleAfterMs = undefined;
+    var decision = decideAutoRun(!!saved.nwaAutoRunEnabled, saved.nwaLastSuccessAt || null, Date.now(), staleAfterMs, saved.nwaRunLock || null);
     if (!decision.run) return;
     chrome.tabs.create({
       url: chrome.runtime.getURL('collector.html') + '?autorun=1&trigger=' + trigger,

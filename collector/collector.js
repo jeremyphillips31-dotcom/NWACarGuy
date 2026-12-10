@@ -8,6 +8,12 @@
 
        POST https://nwa-inventory-importer.jeremyphillips31.workers.dev/push
 
+   v1.2.2 (2026-12-09): cross-run overlap lock — a run stamps a
+   heartbeat into chrome.storage and every start (manual, page
+   auto-collect, or the self-run scheduler) checks it first, so
+   two runs can never collect at the same time. See the Overlap
+   lock section below.
+
    v1.2.1 (2026-12-08): the gallery pass banks its photo updates
    every 25 vehicles during the run instead of writing once at the
    very end, so an interrupted harvest loses minutes, not the run.
@@ -422,7 +428,19 @@
   var BLOCKED_PHOTO_MARKERS = [
     'd845a129e6e99b98b46f206731eabcfbx', // red "Trade Value" button — Ford-account page furniture
     'f45e0082a3a9fab741bc4de6ee065067',  // "Lewis Guarantee" promo graphic — Jeremy's rule: never, on any vehicle
-    'logo-certified-autocheck'           // AutoCheck logo (site furniture)
+    'logo-certified-autocheck',          // AutoCheck logo (site furniture)
+    // Added 2026-12-09 (gallery cleanup sweep): dealer graphics found
+    // riding inside harvested galleries — visually verified one by one.
+    // The filename hash is the fingerprint; the same graphic recurs
+    // under several dealer paths, so match the hash, not the full URL.
+    'bc218c58c463c342aa3f20ab50d001b5',  // Lewis "L" icon (32x32 page furniture)
+    '1a091259aaeba76cf102a9df95d96e8e',  // "Special Courtesy" banner graphic
+    '677c3ef6ace73f4b05673702723b8ed4',  // "Lewis Guarantee" promo graphic (variant)
+    'e72a6b6f6111784d3dbcce1e47bb5ef1',  // "Lewis Guarantee" promo graphic (variant)
+    'e0aaa65314d69296bc4378bfe7dc0a6e',  // "Lewis Guarantee" promo graphic (variant)
+    'eaf6be31f5220ffccf029b7ce44acaff',  // "Lewis Guarantee" promo graphic (variant)
+    '950695eb8d8b69df0ca203888f45761c',  // "Wagoneer Certified" badge graphic
+    'b24cfdf485ca1078e57aec993a70efdb'   // "New Arrival / Reserve Now" Lewis Fayetteville graphic
   ];
 
   function isBlockedPhotoUrl(url) {
@@ -708,20 +726,83 @@
     return row;
   }
 
+  /* ------------------------------------------------------------------
+     Cross-run overlap lock (v1.2.2). The page's busy flag only
+     guards ONE tab; nothing stopped the self-run scheduler from
+     opening a second run alongside a multi-hour harvest (it did,
+     once, around midnight 2026-12-08/09 — no damage, but the work
+     was duplicated). The lock is a stamp in chrome.storage
+     (key RUN_LOCK_KEY): { token, kind, startedAt, heartbeatAt }.
+     Whoever starts a run — a button click, the page's open-and-
+     collect, or an auto-run — acquires it first; the running page
+     refreshes heartbeatAt while it works (the pure refresh rule is
+     here; the page beats every ~30s and on progress events). A
+     stamp whose heartbeat is older than RUN_LOCK_STALE_MS is dead
+     and the next start takes over, so a crashed or closed run can
+     never deadlock the collector.
+
+     Why 3 minutes: beats land every ~30s at worst (the page also
+     beats on progress events, which fire every few seconds during
+     a run), but Chrome throttles timers in hidden tabs — an
+     auto-run tab is backgrounded — down to about once a minute.
+     3 minutes is at least two missed beats even fully throttled,
+     so a live run is never falsely evicted, while a dead run
+     frees the lock long before the next ~3h alarm tick. */
+  var RUN_LOCK_KEY = 'nwaRunLock';
+  var RUN_LOCK_STALE_MS = 3 * 60 * 1000;
+  function isRunLockFresh(lock, now, staleAfterMs) {
+    if (!lock || typeof lock.heartbeatAt !== 'number') return false;
+    var t = typeof now === 'number' ? now : Date.now();
+    var staleMs = typeof staleAfterMs === 'number' ? staleAfterMs : RUN_LOCK_STALE_MS;
+    return t - lock.heartbeatAt < staleMs;
+  }
+  function acquireRunLock(lock, opts) {
+    opts = opts || {};
+    var now = typeof opts.now === 'number' ? opts.now : Date.now();
+    var token = opts.token || ('run-' + now);
+    if (isRunLockFresh(lock, now, opts.staleAfterMs)) {
+      if (lock.token !== token) return { acquired: false, reason: 'locked', heldBy: lock };
+      // Same owner re-stamping (e.g. a collect chained into a
+      // harvest): keep the original start time, refresh the beat.
+      return { acquired: true, tookOver: false, lock: { token: token, kind: lock.kind || opts.kind || 'run', startedAt: lock.startedAt, heartbeatAt: now } };
+    }
+    return {
+      acquired: true,
+      tookOver: !!(lock && lock.token !== token),
+      lock: { token: token, kind: opts.kind || 'run', startedAt: now, heartbeatAt: now }
+    };
+  }
+  function refreshRunLock(lock, token, now) {
+    if (!lock || lock.token !== token) return null;
+    var t = typeof now === 'number' ? now : Date.now();
+    return { token: lock.token, kind: lock.kind, startedAt: lock.startedAt, heartbeatAt: t };
+  }
+  function releaseRunLock(lock, token) {
+    return !!(lock && lock.token === token);
+  }
+
   /* Auto-run catch-up decision (pure; the extension's background
      worker and page both consult the same rule):
        disabled            -> never run
+       a run is live       -> skip (the overlap lock is held)
        ran < minInterval   -> skip (an alarm + a startup catch-up
                               must not double-fire)
        never ran           -> run
-       last success stale  -> run (default: older than ~4 hours)
+       last success stale  -> run (default: older than ~22 hours)
        otherwise           -> skip (fresh) */
-  var AUTORUN_STALE_MS = 4 * 60 * 60 * 1000;
-  var AUTORUN_MIN_INTERVAL_MS = 2.5 * 60 * 60 * 1000;
+  /* Once-a-day cadence (Jeremy, 2026-12-09): the ~4h rule had the
+     laptop re-collecting every ~3 hours around the clock, which is
+     more churn than a daily-refreshed inventory site needs. 22h
+     stale + 20h minimum interval = at most one auto-run per day,
+     fired by the first alarm tick (or startup catch-up) past the
+     bar, so a night asleep or powered off self-heals on wake. */
+  var AUTORUN_STALE_MS = 22 * 60 * 60 * 1000;
+  var AUTORUN_MIN_INTERVAL_MS = 20 * 60 * 60 * 1000;
   function shouldAutoRun(opts) {
     opts = opts || {};
     if (!opts.enabled) return { run: false, reason: 'disabled' };
     var now = typeof opts.now === 'number' ? opts.now : Date.now();
+    if (isRunLockFresh(opts.runLock, now, opts.lockStaleAfterMs)) return { run: false, reason: 'locked' };
     var last = typeof opts.lastSuccessAt === 'number' && opts.lastSuccessAt > 0 ? opts.lastSuccessAt : null;
     var staleMs = typeof opts.staleAfterMs === 'number' ? opts.staleAfterMs : AUTORUN_STALE_MS;
     var minMs = typeof opts.minIntervalMs === 'number' ? opts.minIntervalMs : AUTORUN_MIN_INTERVAL_MS;
@@ -1498,6 +1579,12 @@
     planGalleryTargets: planGalleryTargets,
     mergeGalleryPhotos: mergeGalleryPhotos,
     buildPhotoUpdateRow: buildPhotoUpdateRow,
+    RUN_LOCK_KEY: RUN_LOCK_KEY,
+    RUN_LOCK_STALE_MS: RUN_LOCK_STALE_MS,
+    isRunLockFresh: isRunLockFresh,
+    acquireRunLock: acquireRunLock,
+    refreshRunLock: refreshRunLock,
+    releaseRunLock: releaseRunLock,
     shouldAutoRun: shouldAutoRun,
     runGalleryPass: runGalleryPass,
     buildDdcBody: buildDdcBody,

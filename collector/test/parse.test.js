@@ -13,7 +13,7 @@
 */
 'use strict';
 const assert = require('node:assert');
-const { parseCards, sanePrice, storeFor, normalizeDdcItem, buildDdcBody, discoverDdcConfig, DDC_SITE_CONFIGS, toPushRow, isBlockedPhotoUrl, isUsablePhotoUrl, extractDdcPhotos, applySharedPhotoGuard, extractVdpPhotos, planGalleryTargets, mergeGalleryPhotos, buildPhotoUpdateRow, shouldAutoRun, runGalleryPass, storedPhotoCount } = require('../collector.js');
+const { parseCards, sanePrice, storeFor, normalizeDdcItem, buildDdcBody, discoverDdcConfig, DDC_SITE_CONFIGS, toPushRow, isBlockedPhotoUrl, isUsablePhotoUrl, extractDdcPhotos, applySharedPhotoGuard, extractVdpPhotos, planGalleryTargets, mergeGalleryPhotos, buildPhotoUpdateRow, shouldAutoRun, runGalleryPass, storedPhotoCount, RUN_LOCK_KEY, RUN_LOCK_STALE_MS, isRunLockFresh, acquireRunLock, refreshRunLock, releaseRunLock } = require('../collector.js');
 
 const fixtureVehicles = [
   {
@@ -525,10 +525,72 @@ const H = 60 * 60 * 1000;
 const NOW = 10 * 24 * H;
 assert.deepStrictEqual(shouldAutoRun({ enabled: false, lastSuccessAt: null, now: NOW }), { run: false, reason: 'disabled' });
 assert.deepStrictEqual(shouldAutoRun({ enabled: true, lastSuccessAt: null, now: NOW }), { run: true, reason: 'never-ran' }, 'never ran -> run');
-assert.deepStrictEqual(shouldAutoRun({ enabled: true, lastSuccessAt: NOW - 5 * H, now: NOW }), { run: true, reason: 'stale' }, 'stale (>4h) -> run');
-assert.deepStrictEqual(shouldAutoRun({ enabled: true, lastSuccessAt: NOW - 3 * H, now: NOW }), { run: false, reason: 'fresh' }, '3h old with a 4h bar -> skip (fresh)');
+assert.deepStrictEqual(shouldAutoRun({ enabled: true, lastSuccessAt: NOW - 23 * H, now: NOW }), { run: true, reason: 'stale' }, 'stale (>22h) -> run');
+assert.deepStrictEqual(shouldAutoRun({ enabled: true, lastSuccessAt: NOW - 21 * H, now: NOW }), { run: false, reason: 'fresh' }, '21h old with a 22h bar -> skip (fresh)');
 assert.deepStrictEqual(shouldAutoRun({ enabled: true, lastSuccessAt: NOW - 1 * H, now: NOW }), { run: false, reason: 'recent' }, 'inside the minimum interval -> skip (recent)');
-assert.deepStrictEqual(shouldAutoRun({ enabled: true, lastSuccessAt: NOW - 3 * H, now: NOW, staleAfterMs: 2.5 * H }), { run: true, reason: 'stale' }, 'alarm cadence: 3h old under a 2.5h bar -> run');
+assert.deepStrictEqual(shouldAutoRun({ enabled: true, lastSuccessAt: NOW - 21 * H, now: NOW, staleAfterMs: 20.5 * H }), { run: true, reason: 'stale' }, 'explicit bar: 21h old under a 20.5h bar -> run');
+
+/* ---- v1.2.2: cross-run overlap lock ---- */
+assert.strictEqual(RUN_LOCK_KEY, 'nwaRunLock', 'lock lives under the shared storage key');
+assert.strictEqual(RUN_LOCK_STALE_MS, 3 * 60 * 1000, 'staleness window is 3 minutes');
+assert.strictEqual(isRunLockFresh(null, NOW), false, 'no stamp -> not locked');
+assert.strictEqual(isRunLockFresh({ heartbeatAt: 'soon' }, NOW), false, 'malformed stamp -> not locked');
+
+// First start on an empty lock succeeds and stamps token/kind/times.
+const firstAcquire = acquireRunLock(null, { token: 'tok-a', kind: 'harvest', now: NOW });
+assert.strictEqual(firstAcquire.acquired, true, 'first acquire succeeds on an empty lock');
+assert.strictEqual(firstAcquire.tookOver, false, 'empty lock is not a takeover');
+assert.deepStrictEqual(firstAcquire.lock, { token: 'tok-a', kind: 'harvest', startedAt: NOW, heartbeatAt: NOW });
+
+// A second start is refused while the heartbeat is fresh.
+const refused = acquireRunLock(firstAcquire.lock, { token: 'tok-b', kind: 'collect', now: NOW + 60 * 1000 });
+assert.strictEqual(refused.acquired, false, 'second start refused while a run is live');
+assert.strictEqual(refused.reason, 'locked');
+assert.strictEqual(refused.heldBy.token, 'tok-a', 'refusal names the current holder');
+
+// The owner re-stamping (collect chained into a harvest) keeps
+// the original start time and just refreshes the beat.
+const restamp = acquireRunLock(firstAcquire.lock, { token: 'tok-a', kind: 'harvest', now: NOW + 5000 });
+assert.strictEqual(restamp.acquired, true, 'owner may re-stamp its own lock');
+assert.strictEqual(restamp.lock.startedAt, NOW, 're-stamp preserves startedAt');
+assert.strictEqual(restamp.lock.heartbeatAt, NOW + 5000);
+
+// Heartbeats keep a long run alive: beat every 30s for 30 minutes
+// and a rival start stays refused the whole time.
+let liveLock = firstAcquire.lock;
+for (let t = NOW + 30000; t <= NOW + 30 * 60 * 1000; t += 30000) {
+  const beat = refreshRunLock(liveLock, 'tok-a', t);
+  assert.ok(beat, 'owner heartbeat accepted at +' + ((t - NOW) / 60000) + 'min');
+  assert.strictEqual(beat.startedAt, NOW, 'heartbeat preserves the start time');
+  assert.strictEqual(beat.heartbeatAt, t);
+  liveLock = beat;
+  assert.strictEqual(isRunLockFresh(liveLock, t), true, 'lock still fresh right after a beat');
+  assert.strictEqual(acquireRunLock(liveLock, { token: 'tok-b', now: t }).acquired, false, 'rival still refused mid-run at +' + ((t - NOW) / 60000) + 'min');
+}
+assert.strictEqual(refreshRunLock(liveLock, 'tok-b', NOW), null, 'a non-owner heartbeat is ignored');
+
+// Once the beats stop, the stamp goes stale and the next start
+// takes over — a dead run can never deadlock the collector.
+const afterDeath = NOW + 30 * 60 * 1000 + RUN_LOCK_STALE_MS + 1000;
+assert.strictEqual(isRunLockFresh(liveLock, afterDeath), false, 'silent stamp is stale after the window');
+const takeover = acquireRunLock(liveLock, { token: 'tok-b', kind: 'collect', now: afterDeath });
+assert.strictEqual(takeover.acquired, true, 'start allowed after the stamp goes stale');
+assert.strictEqual(takeover.tookOver, true, 'replacing a dead stamp is reported as a takeover');
+assert.strictEqual(takeover.lock.startedAt, afterDeath, 'takeover starts a fresh stamp');
+
+// Release: only the owner may clear the lock, and a cleared lock
+// frees the next start immediately.
+assert.strictEqual(releaseRunLock(takeover.lock, 'tok-a'), false, 'non-owner cannot release');
+assert.strictEqual(releaseRunLock(takeover.lock, 'tok-b'), true, 'owner release is recognized');
+assert.strictEqual(releaseRunLock(null, 'tok-b'), false, 'nothing to release on an empty lock');
+assert.strictEqual(acquireRunLock(null, { token: 'tok-c', now: afterDeath }).acquired, true, 'cleared lock -> next start proceeds');
+
+// The scheduler path honors the lock too: shouldAutoRun refuses
+// while a stamp is fresh (even when a run is otherwise due) and
+// ignores a stale one.
+assert.deepStrictEqual(shouldAutoRun({ enabled: true, lastSuccessAt: null, now: NOW + 1000, runLock: firstAcquire.lock }), { run: false, reason: 'locked' }, 'auto-run blocked while a run is live');
+assert.deepStrictEqual(shouldAutoRun({ enabled: true, lastSuccessAt: null, now: afterDeath, runLock: liveLock }), { run: true, reason: 'never-ran' }, 'stale lock does not block auto-run');
+assert.deepStrictEqual(shouldAutoRun({ enabled: false, lastSuccessAt: null, now: NOW, runLock: firstAcquire.lock }), { run: false, reason: 'disabled' }, 'disabled still wins over the lock');
 
 /* ---- v1.2.0: gallery pass end-to-end (fixture fetcher) ---- */
 (async function () {
