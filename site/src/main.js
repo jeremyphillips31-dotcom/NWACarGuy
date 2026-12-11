@@ -1024,7 +1024,7 @@ function renderTrade() {
     <h1>What's my trade worth?</h1>
     <p>No computer-generated range. A real manager appraises every trade, and I'll text you an actual number we can write a check for.</p>
     <p>I'll buy yours even if you don't buy mine.</p>
-    <div class="timing-callout">Send this now and I'll text your number <strong>${promise}</strong>. A real manager appraises every trade — no appraisals on Sundays or after 6 PM, which is exactly why the number I send you is one we can write a check for.</div>
+    <div class="timing-callout">Send this now and I'll text you a starting number <strong>${promise}</strong>. A real manager appraises every trade — no appraisals on Sundays or after 6 PM. Want the firm number, the one we can write a check for? Add the guided photos after you send this, or bring it by — a number based on a guess is the kind that changes at the store.</div>
   </section>
   <form id="trade-form" class="trade-form">
     <label class="field"><span>Year</span><input name="year" inputmode="numeric" placeholder="2019" required /></label>
@@ -1067,10 +1067,17 @@ function renderTrade() {
       <p><strong>On a computer?</strong> Scan this with your phone to take the trade photos — the camera's on your phone, and good photos get you a firmer number, faster.</p>
     </div>
     <p class="form-msg" id="trade-msg" role="status"></p>
-    <div class="form-actions" id="trade-next" hidden>
-      <a class="btn-dark" href="#/trade/photos">Now add photos — a firmer number, faster</a>
-    </div>
   </form>
+  <div class="trade-success" id="trade-success" hidden>
+    <div class="success-badge" aria-hidden="true">&#10003;</div>
+    <h2>Got it — thank you.</h2>
+    <p>Your trade info is in, and I just texted you a confirmation. A real manager appraises every trade, so I'll text you a starting number <strong>${promise}</strong>.</p>
+    <p>Straight talk: a number off a form alone is a starting number — it can move when I actually see the vehicle. The guided photos take about four minutes and get you the firm number, the one we can write a check for, faster.</p>
+    <div class="form-actions">
+      <a class="btn-amber" href="#/trade/photos">Now add photos — a firmer number, faster</a>
+      <a class="btn-ghost" href="${smsHref}">Text Jeremy</a>
+    </div>
+  </div>
   ${footerHTML()}`;
   document.querySelector('#trade-form').addEventListener('submit', submitTrade);
 }
@@ -1119,9 +1126,13 @@ async function submitTrade(event) {
     mileage: mileageFmt
   });
   form.reset();
-  msg.textContent = `Got your trade info, thank you. A real manager appraises every trade, so I'll text you an actual number we can write a check for ${promise}. If you need me before then, call or text me at ${PHONE}.`;
-  const next = document.querySelector('#trade-next');
-  if (next) next.hidden = false;
+  form.hidden = true;
+  msg.textContent = '';
+  const success = document.querySelector('#trade-success');
+  if (success) {
+    success.hidden = false;
+    success.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
 }
 
 /* ------------------------------------------------------------ photo flow */
