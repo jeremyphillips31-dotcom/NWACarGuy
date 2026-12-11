@@ -1203,10 +1203,22 @@ let photoState = null;
 
 const TRADE_CONTEXT_KEY = 'nwa-trade-context';
 
+const TRADE_CONTEXT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
 function readTradeContext() {
   try {
     const raw = sessionStorage.getItem(TRADE_CONTEXT_KEY) || localStorage.getItem(TRADE_CONTEXT_KEY);
-    return raw ? JSON.parse(raw) : null;
+    if (!raw) return null;
+    const ctx = JSON.parse(raw);
+    // A saved trade is only carried forward for a week. After that the
+    // visitor is most likely starting a different trade, and greeting
+    // them with last month's vehicle is worse than asking once. A
+    // context with no savedAt predates the timestamp and is expired too.
+    if (!ctx || !ctx.savedAt || Date.now() - ctx.savedAt > TRADE_CONTEXT_MAX_AGE_MS) {
+      clearTradeContext();
+      return null;
+    }
+    return ctx;
   } catch { return null; }
 }
 
@@ -1216,9 +1228,14 @@ function readTradeContext() {
 // not again in a new tab, not again on a return visit to finish the
 // photos, not a third time anywhere.
 function writeTradeContext(ctx) {
-  const raw = JSON.stringify(ctx);
+  const raw = JSON.stringify({ ...ctx, savedAt: Date.now() });
   try { sessionStorage.setItem(TRADE_CONTEXT_KEY, raw); } catch { /* private mode */ }
   try { localStorage.setItem(TRADE_CONTEXT_KEY, raw); } catch { /* private mode */ }
+}
+
+function clearTradeContext() {
+  try { sessionStorage.removeItem(TRADE_CONTEXT_KEY); } catch { /* private mode */ }
+  try { localStorage.removeItem(TRADE_CONTEXT_KEY); } catch { /* private mode */ }
 }
 
 function freshPhotoState() {
@@ -1508,7 +1525,7 @@ function renderPhotoApp() {
 function renderPhotoPrep() {
   const s = photoState;
   const ctxNote = s.hasContext
-    ? `<div class="check-note good">Got your trade info for the ${esc(s.contact.vehicle || 'vehicle')}. Add photos and a real manager can put a firmer number on it, faster.</div>`
+    ? `<div class="check-note good">Got your trade info for the ${esc(s.contact.vehicle || 'vehicle')}. Add photos and a real manager can put a firmer number on it, faster.<br><button class="link-btn" id="pf-fresh" type="button">Different vehicle? Start over</button></div>`
     : '';
   const contactFields = s.hasContext ? '' : `
     <div class="contact-mini">
@@ -1541,6 +1558,12 @@ function renderPhotoPrep() {
       <p style="margin-top:14px;font-size:14px;">Rather not mess with photos? Just bring it by and we'll look at it in person.</p>
     </div>
   </div>`;
+  const freshBtn = document.querySelector('#pf-fresh');
+  if (freshBtn) freshBtn.addEventListener('click', () => {
+    clearTradeContext();
+    photoState = freshPhotoState();
+    renderPhotoApp();
+  });
   document.querySelector('#pf-start').addEventListener('click', () => {
     if (!s.hasContext) {
       s.contact.name = document.querySelector('#pf-name').value.trim();
