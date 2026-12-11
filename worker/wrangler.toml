@@ -2,5 +2,14 @@ name = "nwa-inventory-importer"
 main = "src/index.js"
 compatibility_date = "2026-06-13"
 
+# NOTE: this Worker is deployed via the Cloudflare API (cf.py helper),
+# not wrangler — this file documents intent only. The code expects five
+# cron parts (see CRON_PARTS in src/index.js). As of 2026-12-07 the LIVE
+# schedules intentionally carry only the four import parts: the
+# deactivate part ("55 */6 * * *") is paused because Dealer.com fetches
+# are Akamai-blocked, and with the Supabase write path restored a
+# deactivate run would retire the entire (stale) inventory. Restore all
+# five with `cf.py set-schedule` ONLY after imports fetch successfully
+# again.
 [triggers]
-crons = ["15 */6 * * *"]
+crons = ["15 */6 * * *", "27 */6 * * *", "39 */6 * * *", "47 */6 * * *", "55 */6 * * *"]

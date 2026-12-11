@@ -8,6 +8,10 @@
 
        POST https://nwa-inventory-importer.jeremyphillips31.workers.dev/push
 
+   v1.3.0 (2026-12-10): shared server gallery queue — stored thin
+   vehicles are claimed in leased chunks, so 2-3 instances split a
+   backfill without duplicating VINs. Inventory stays single-runner.
+
    v1.2.2 (2026-12-09): cross-run overlap lock — a run stamps a
    heartbeat into chrome.storage and every start (manual, page
    auto-collect, or the self-run scheduler) checks it first, so
@@ -440,7 +444,15 @@
     'e0aaa65314d69296bc4378bfe7dc0a6e',  // "Lewis Guarantee" promo graphic (variant)
     'eaf6be31f5220ffccf029b7ce44acaff',  // "Lewis Guarantee" promo graphic (variant)
     '950695eb8d8b69df0ca203888f45761c',  // "Wagoneer Certified" badge graphic
-    'b24cfdf485ca1078e57aec993a70efdb'   // "New Arrival / Reserve Now" Lewis Fayetteville graphic
+    'b24cfdf485ca1078e57aec993a70efdb',  // "New Arrival / Reserve Now" Lewis Fayetteville graphic
+    // Added 2026-12-10 (second sweep): dealer graphics found riding
+    // inside stored galleries — visually verified one by one. These
+    // are .png files, so the hash is the full filename stem.
+    'a5cf0079608b49a3b642f0e755da6271',  // "Lewis 80+ Years Strong" Springdale Ford logo graphic
+    '6efd7ccedf9e44d2ba982cc4efd96494',  // "Lewis Guarantee" used-vehicles card graphic
+    'fcb0b09615054c96a54d147993a3e4b2',  // "Lewis Guarantee" banner graphic (CDJR path)
+    '2d59d3ab9cfc4d339e1a6fb01aafe301',  // "Lewis Guarantee" banner graphic (Springdale path, same image)
+    '31005c19eca244d6aca64e45bf87df5e'   // "Lewis 80+ Years Strong" CDJR logo graphic
   ];
 
   function isBlockedPhotoUrl(url) {
@@ -836,7 +848,7 @@
     var summary = {
       targets: targets.length, visited: 0, filled: 0, keptStored: 0,
       skippedNoUrl: list.filter(function (v) { return v && !v.vehicle_url && storedPhotoCount(v) <= 1; }).length,
-      failures: [], stoppedEarly: false, updates: 0, pushed: 0,
+      failures: [], stoppedEarly: false, updates: 0, pushed: 0, visitedVins: [], filledVins: [], keptVins: [],
       pushFailures: [], pushRejected: [], medianPhotosAfter: null
     };
     var updates = [];
@@ -870,6 +882,7 @@
       }
       consecutiveFailures = 0;
       summary.visited++;
+      summary.visitedVins.push(v.vin);
       var harvested = extractVdpPhotos(html, v);
       var stored = storedPhotosOf(v);
       var merged = mergeGalleryPhotos(stored, harvested);
@@ -879,8 +892,10 @@
         v.photos = merged.photos;
         v.photo_url = merged.photos[0];
         summary.filled++;
+        summary.filledVins.push(v.vin);
       } else {
         summary.keptStored++;
+        summary.keptVins.push(v.vin);
       }
       if (progress) progress({ type: 'gallery-vehicle', vehicle: v, harvested: harvested.length, stored: stored.length, improved: merged.improved, done: summary.visited + summary.failures.length, total: targets.length });
       if (deps.push !== false && updates.length >= GALLERY_FLUSH_SIZE) await flushUpdates();
@@ -891,6 +906,91 @@
       summary.medianPhotosAfter = counts.length % 2 ? counts[mid] : (counts[mid - 1] + counts[mid]) / 2;
     }
     if (deps.push !== false && updates.length) await flushUpdates();
+    if (progress && deps.emitDone !== false) progress({ type: 'gallery-done', summary: summary });
+    return summary;
+  }
+
+
+  /* Shared gallery queue client (v1.3.0). The Worker scans stored
+     data and atomically leases chunks; this instance only processes
+     VINs it won, banks them through runGalleryPass, reports attempted
+     VINs, releases the rest, then claims again. Seen VINs are excluded
+     for this session so failures cannot loop. A crashed instance needs
+     no cleanup: its server lease expires. */
+  var GALLERY_QUEUE_CHUNK_SIZE = 25;
+  async function galleryQueuePost(path, body, fetchFn) {
+    var res = await (fetchFn || fetch)(PUSH_URL.replace(/\/push$/, '') + path, {
+      method: 'POST',
+      headers: { 'x-import-secret': IMPORT_SECRET, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body || {})
+    });
+    var j = await res.json().catch(function () { return {}; });
+    if (!res.ok) throw new Error(j.error || ('gallery queue HTTP ' + res.status));
+    return j;
+  }
+  async function runSharedGalleryQueue(deps, progress) {
+    deps = deps || {};
+    var workerId = deps.workerId || ('gallery-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10));
+    var claimFn = deps.claim || function (body) { return galleryQueuePost('/gallery/claim', body, deps.fetch); };
+    var completeFn = deps.complete || function (body) { return galleryQueuePost('/gallery/complete', body, deps.fetch); };
+    var heartbeatFn = deps.heartbeat || function (body) { return galleryQueuePost('/gallery/heartbeat', body, deps.fetch); };
+    var seen = [], chunkNo = 0;
+    var summary = { workerId: workerId, targets: 0, claimed: 0, chunks: 0, visited: 0,
+      filled: 0, keptStored: 0, failures: [], stoppedEarly: false, workersFull: false,
+      updates: 0, pushed: 0, pushFailures: [], pushRejected: [], medianPhotosAfter: null };
+    while (true) {
+      var claim = await claimFn({ worker_id: workerId,
+        chunk_size: deps.chunkSize || GALLERY_QUEUE_CHUNK_SIZE, exclude_vins: seen });
+      if (!chunkNo) {
+        summary.targets = claim.thin_total || 0;
+        if (progress) progress({ type: 'gallery-queue-scan', thinTotal: summary.targets,
+          claimable: claim.claimable || 0, activeWorkers: claim.active_workers || 0,
+          maxWorkers: claim.max_workers || 3 });
+      }
+      var vehicles = Array.isArray(claim.vehicles) ? claim.vehicles : [];
+      if (!vehicles.length) {
+        summary.workersFull = claim.reason === 'workers_full';
+        if (progress) progress({ type: 'gallery-queue-empty', reason: claim.reason || 'empty',
+          thinTotal: claim.thin_total || 0, activeWorkers: claim.active_workers || 0 });
+        break;
+      }
+      chunkNo++; summary.chunks = chunkNo; summary.claimed += vehicles.length;
+      var vins = vehicles.map(function (v) { return v.vin; });
+      seen = seen.concat(vins);
+      if (progress) progress({ type: 'gallery-queue-claim', chunk: chunkNo, count: vehicles.length,
+        stocks: vehicles.map(function (v) { return v.stock_number || v.vin; }),
+        thinTotal: claim.thin_total || 0, activeWorkers: claim.active_workers || 0 });
+      var lastBeat = 0, result = null;
+      function chunkProgress(evt) {
+        if (Date.now() - lastBeat >= 60000) {
+          lastBeat = Date.now();
+          Promise.resolve(heartbeatFn({ worker_id: workerId, vins: vins })).catch(function () {});
+        }
+        if (progress) progress(evt);
+      }
+      try {
+        result = await runGalleryPass(vehicles, Object.assign({}, deps, { emitDone: false }), chunkProgress);
+      } finally {
+        var attempted = [];
+        if (result) {
+          attempted = (result.keptVins || []).slice();
+          if (!(result.pushFailures || []).length) {
+            var rejected = (result.pushRejected || []).map(function (r) { return r.vin; });
+            attempted = attempted.concat((result.filledVins || []).filter(function (v) { return !rejected.includes(v); }));
+          }
+        }
+        await completeFn({ worker_id: workerId, attempted_vins: attempted, release_vins: vins });
+      }
+      summary.visited += result.visited; summary.filled += result.filled;
+      summary.keptStored += result.keptStored; summary.updates += result.updates;
+      summary.pushed += result.pushed; summary.failures = summary.failures.concat(result.failures);
+      summary.pushFailures = summary.pushFailures.concat(result.pushFailures);
+      summary.pushRejected = summary.pushRejected.concat(result.pushRejected);
+      if (progress) progress({ type: 'gallery-queue-chunk-done', chunk: chunkNo,
+        filled: result.filled, keptStored: result.keptStored, failed: result.failures.length,
+        claimedTotal: summary.claimed, filledTotal: summary.filled });
+      if (result.stoppedEarly) { summary.stoppedEarly = true; break; }
+    }
     if (progress) progress({ type: 'gallery-done', summary: summary });
     return summary;
   }
@@ -1587,6 +1687,8 @@
     releaseRunLock: releaseRunLock,
     shouldAutoRun: shouldAutoRun,
     runGalleryPass: runGalleryPass,
+    runSharedGalleryQueue: runSharedGalleryQueue,
+    galleryQueuePost: galleryQueuePost,
     buildDdcBody: buildDdcBody,
     discoverDdcConfig: discoverDdcConfig,
     DDC_SITE_CONFIGS: DDC_SITE_CONFIGS,

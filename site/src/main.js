@@ -1001,6 +1001,21 @@ function timingPromise(now = new Date()) {
   return 'by the end of today';
 }
 
+// Fire-and-forget: ask the Worker to send the instant acknowledgment
+// text for a lead that was just stored. The Worker re-checks consent
+// against the leads table before sending, and any failure here is
+// silent — it must never block or change the success UI.
+const LEAD_TEXT_URL = 'https://nwa-inventory-importer.jeremyphillips31.workers.dev/lead-text';
+function notifyLeadText(payload) {
+  try {
+    fetch(LEAD_TEXT_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }).catch(() => {});
+  } catch { /* fire-and-forget */ }
+}
+
 function renderTrade() {
   const promise = timingPromise();
   app.innerHTML = `
@@ -1094,6 +1109,9 @@ async function submitTrade(event) {
   if (error) {
     msg.textContent = `Something went wrong sending that. Call or text me at ${PHONE} and I will take it from there.`;
     return;
+  }
+  if (fd.get('text_consent') === 'on' && phoneVal) {
+    notifyLeadText({ name, phone: phoneVal, vehicle: `${year} ${make} ${model}`.trim(), source: 'trade-widget' });
   }
   try {
     sessionStorage.setItem('nwa-trade-context', JSON.stringify({
@@ -1641,6 +1659,9 @@ async function submitPhotos() {
     btn.disabled = false;
     msg.textContent = `Something went wrong sending that. Call or text me at ${PHONE} and I will take it from there.`;
     return;
+  }
+  if (s.consent && s.contact.phone) {
+    notifyLeadText({ name: s.contact.name || null, phone: s.contact.phone, vehicle: s.contact.vehicle || '', source: 'trade-photos' });
   }
   s.submitResult = { captured, uploaded };
   s.screen = 'done';

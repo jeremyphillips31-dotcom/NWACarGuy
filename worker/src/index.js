@@ -279,6 +279,25 @@ async function upsertIsolating(env, batch) {
 // stripped here — it is not a table column. Fails open: if the stored
 // state cannot be read, the batch goes through unguarded rather than
 // blocking the import.
+// Blocked-graphic strip (2026-12-10): every incoming gallery is run
+// through galleryRealPhotos before it is stored, so a dealer graphic
+// on the blocklist can never (re)enter a stored gallery — even from a
+// collector build that predates a marker. A blocked lead photo_url is
+// replaced with the first real gallery photo (or null when the row
+// has no real photo at all).
+function stripBlockedGalleryPhotos(batch) {
+  for (const row of batch) {
+    if (!row || !('photos' in row)) continue;
+    if (Array.isArray(row.photos)) {
+      row.photos = galleryRealPhotos({ photos: row.photos, photo_url: null });
+    }
+    if (row.photo_url && typeof row.photo_url === 'string' &&
+        !galleryRealPhotos({ photos: [], photo_url: row.photo_url }).length) {
+      row.photo_url = Array.isArray(row.photos) && row.photos.length ? row.photos[0] : null;
+    }
+  }
+}
+
 async function applyGalleryGuard(env, batch) {
   const vins = [];
   for (const row of batch) {
@@ -326,6 +345,7 @@ async function supabaseUpsert(env, vehicles) {
     const keyUnion = new Set();
     for (const row of batch) for (const k of Object.keys(row)) keyUnion.add(k);
     for (const row of batch) for (const k of keyUnion) if (!(k in row)) row[k] = null;
+    stripBlockedGalleryPhotos(batch);
     await applyGalleryGuard(env, batch);
     try {
       await postVehicleBatch(env, batch);
@@ -769,6 +789,204 @@ async function sbFetch(env, path, opts = {}) {
   return res.json();
 }
 
+/* ------------------------------------------------------ lead auto-text
+   POST /lead-text: the site calls this right after a trade lead lands
+   in Supabase. To keep the endpoint from being usable to text arbitrary
+   numbers, it only sends when a lead with text_consent = true and a
+   matching phone number was created in the last 10 minutes. The text
+   itself goes out through Twilio (A2P campaign on the messaging
+   service) from the dedicated business number — never Jeremy's cell.
+   Secrets: TWILIO_ACCOUNT_SID / TWILIO_AUTH_TOKEN, plus
+   TWILIO_MESSAGING_SERVICE_SID (preferred) or TWILIO_FROM_NUMBER. */
+function normalizeUsPhone(raw) {
+  let digits = String(raw || '').replace(/\D/g, '');
+  if (digits.length === 11 && digits.startsWith('1')) digits = digits.slice(1);
+  if (digits.length !== 10) return null;
+  return `+1${digits}`;
+}
+
+// Mirrors timingPromise() in site/src/main.js — same America/Chicago
+// rules (no appraisals Sundays or after 6 PM) and the same wording.
+function tradeTimingPromise(now = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Chicago', weekday: 'short', hour: 'numeric', hour12: false
+  }).formatToParts(now);
+  const weekday = parts.find(p => p.type === 'weekday').value; // Sun, Mon, ...
+  const hour = Number(parts.find(p => p.type === 'hour').value) % 24;
+  if (weekday === 'Sun') return 'first thing Monday morning';
+  if (hour >= 18) {
+    return weekday === 'Sat' ? 'first thing Monday morning' : 'first thing tomorrow morning';
+  }
+  return 'by the end of today';
+}
+
+async function sendLeadTextAck(env, body) {
+  const to = normalizeUsPhone(body && body.phone);
+  if (!to) return { status: 400, payload: { error: 'phone could not be normalized to a US number' } };
+  // Consent gate: a fresh, consenting lead with this number must exist.
+  const since = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+  let leads;
+  try {
+    leads = await sbFetch(env, `/rest/v1/leads?select=phone,created_at&text_consent=eq.true&created_at=gte.${encodeURIComponent(since)}&order=created_at.desc&limit=50`);
+  } catch (e) {
+    return { status: 502, payload: { error: `consent check failed: ${String(e && e.message || e).slice(0, 160)}` } };
+  }
+  const match = (Array.isArray(leads) ? leads : []).some(l => normalizeUsPhone(l.phone) === to);
+  if (!match) return { status: 403, payload: { error: 'no recent consenting lead' } };
+  const sid = (env.TWILIO_ACCOUNT_SID || '').trim();
+  const token = (env.TWILIO_AUTH_TOKEN || '').trim();
+  if (!sid || !token) return { status: 503, payload: { error: 'twilio not configured' } };
+  const text = `Hey, this is Jeremy with NWA Car Guy — got your trade info, thank you. A real manager appraises every trade, so I'll text you an actual number we can write a check for ${tradeTimingPromise()}. If you need me before then, call or text me at 479-409-7545.`;
+  const form = new URLSearchParams({ To: to, Body: text });
+  const messagingServiceSid = (env.TWILIO_MESSAGING_SERVICE_SID || '').trim();
+  if (messagingServiceSid) form.set('MessagingServiceSid', messagingServiceSid);
+  else form.set('From', (env.TWILIO_FROM_NUMBER || '').trim() || '+14792654770');
+  let res, data;
+  try {
+    res = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Basic ${btoa(`${sid}:${token}`)}`,
+        'Content-Type': 'application/x-www-form-urlencoded'
+      },
+      body: form.toString()
+    });
+    data = await res.json().catch(() => ({}));
+  } catch (e) {
+    return { status: 502, payload: { error: `Twilio request failed: ${String(e && e.message || e).slice(0, 160)}` } };
+  }
+  if (!res.ok) {
+    return { status: 502, payload: { error: String((data && data.message) || `Twilio error ${res.status}`).slice(0, 200) } };
+  }
+  return { status: 200, payload: { sent: true, sid: data.sid || null } };
+}
+
+
+/* ------------------------------------------------------ shared gallery queue
+   Browser collectors do the dealer-page work, but this Worker owns the
+   queue so simultaneous instances cannot start on the same vehicles.
+   A claim is a conditional Postgres update: only rows whose lease is
+   absent or expired can change owner. If two requests race, row locks
+   and the rechecked condition leave each VIN with one worker. Leases
+   last 30 minutes and workers heartbeat while processing; a crashed
+   worker's unfinished VINs therefore return automatically. At most
+   three distinct workers may hold live leases. */
+const GALLERY_QUEUE_MAX_WORKERS = 3;
+const GALLERY_QUEUE_CHUNK = 25;
+const GALLERY_QUEUE_LEASE_MS = 30 * 60 * 1000;
+const GALLERY_ATTEMPT_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+const GALLERY_BLOCKED_MARKERS = [
+  'd845a129e6e99b98b46f206731eabcfbx', 'f45e0082a3a9fab741bc4de6ee065067',
+  'logo-certified-autocheck', 'bc218c58c463c342aa3f20ab50d001b5',
+  '1a091259aaeba76cf102a9df95d96e8e', '677c3ef6ace73f4b05673702723b8ed4',
+  'e72a6b6f6111784d3dbcce1e47bb5ef1', 'e0aaa65314d69296bc4378bfe7dc0a6e',
+  'eaf6be31f5220ffccf029b7ce44acaff', '950695eb8d8b69df0ca203888f45761c',
+  'b24cfdf485ca1078e57aec993a70efdb',
+  // Added 2026-12-10 (second sweep, visually verified): Lewis 80+
+  // logo graphics and Lewis Guarantee banner/card graphics (.png).
+  'a5cf0079608b49a3b642f0e755da6271', '6efd7ccedf9e44d2ba982cc4efd96494',
+  'fcb0b09615054c96a54d147993a3e4b2', '2d59d3ab9cfc4d339e1a6fb01aafe301',
+  '31005c19eca244d6aca64e45bf87df5e'
+];
+function galleryRealPhotos(row) {
+  const raw = Array.isArray(row.photos) && row.photos.filter(Boolean).length
+    ? row.photos.filter(Boolean) : (row.photo_url ? [row.photo_url] : []);
+  return raw.filter(url => {
+    if (typeof url !== 'string' || !/^https?:\/\//i.test(url) || !/\.(jpg|jpeg|png|webp)(\?|$)/i.test(url)) return false;
+    const u = url.toLowerCase();
+    if (GALLERY_BLOCKED_MARKERS.some(m => u.includes(m))) return false;
+    if (u.includes('/static/') || u.includes('guarantee') || u.includes('warranty')) return false;
+    const file = u.split('?')[0].split('/').pop() || '';
+    return !file.includes('logo') && !file.includes('button');
+  });
+}
+function galleryWorkerId(body) {
+  const id = String(body && body.worker_id || '');
+  return /^[A-Za-z0-9._-]{1,80}$/.test(id) ? id : null;
+}
+function galleryVins(value) {
+  return [...new Set((Array.isArray(value) ? value : []).map(String)
+    .filter(v => /^[A-Za-z0-9-]{1,32}$/.test(v)))].slice(0, 2000);
+}
+async function galleryPatch(env, params, patch) {
+  const q = new URLSearchParams(params);
+  return sbFetch(env, `/rest/v1/vehicles?${q}`, {
+    method: 'PATCH', headers: { Prefer: 'return=representation' },
+    body: JSON.stringify(patch)
+  });
+}
+async function claimGalleryChunk(env, body) {
+  const workerId = galleryWorkerId(body);
+  if (!workerId) throw new Error('valid worker_id required');
+  const now = Date.now();
+  const nowIso = new Date(now).toISOString();
+  const chunkSize = Math.max(1, Math.min(GALLERY_QUEUE_CHUNK, Number(body.chunk_size) || GALLERY_QUEUE_CHUNK));
+  const excluded = new Set(galleryVins(body.exclude_vins));
+  const cols = 'vin,stock_number,store,vehicle_url,photo_url,photos,gallery_claimed_by,gallery_claim_expires_at,gallery_attempted_at';
+  const rows = await sbFetch(env, `/rest/v1/vehicles?select=${cols}&is_active=eq.true&limit=2000`);
+  const live = r => r.gallery_claimed_by && Date.parse(r.gallery_claim_expires_at || '') > now;
+  const activeWorkers = [...new Set(rows.filter(live).map(r => r.gallery_claimed_by))];
+  const thin = rows.filter(r => r.vin && r.vehicle_url && galleryRealPhotos(r).length <= 1 &&
+    !(Date.parse(r.gallery_attempted_at || '') > now - GALLERY_ATTEMPT_COOLDOWN_MS));
+  const candidates = thin.filter(r => !excluded.has(r.vin) && !live(r))
+    .sort((a, b) => String(a.vin).localeCompare(String(b.vin)));
+  const base = { thin_total: thin.length, claimable: candidates.length,
+    active_workers: activeWorkers.length, max_workers: GALLERY_QUEUE_MAX_WORKERS };
+  if (!activeWorkers.includes(workerId) && activeWorkers.length >= GALLERY_QUEUE_MAX_WORKERS) {
+    return { ...base, vehicles: [], reason: 'workers_full' };
+  }
+  const byVin = new Map(candidates.map(r => [r.vin, r]));
+  const claimed = [];
+  for (let i = 0; i < candidates.length && claimed.length < chunkSize;) {
+    const take = candidates.slice(i, i + (chunkSize - claimed.length));
+    i += take.length;
+    const won = await galleryPatch(env, {
+      select: cols,
+      vin: `in.(${take.map(r => r.vin).join(',')})`,
+      or: `(gallery_claim_expires_at.is.null,gallery_claim_expires_at.lte.${nowIso})`
+    }, { gallery_claimed_by: workerId,
+         gallery_claim_expires_at: new Date(now + GALLERY_QUEUE_LEASE_MS).toISOString() });
+    for (const row of Array.isArray(won) ? won : []) if (byVin.has(row.vin)) claimed.push(byVin.get(row.vin));
+  }
+  claimed.sort((a, b) => String(a.vin).localeCompare(String(b.vin)));
+  return { ...base, reason: claimed.length ? 'claimed' : 'empty',
+    lease_expires_at: new Date(now + GALLERY_QUEUE_LEASE_MS).toISOString(),
+    vehicles: claimed.map(r => { const photos = galleryRealPhotos(r); return {
+      vin: r.vin, stock_number: r.stock_number, store: r.store,
+      vehicle_url: r.vehicle_url, photo_url: photos[0] || null, photos };
+    }) };
+}
+async function completeGalleryChunk(env, body) {
+  const workerId = galleryWorkerId(body);
+  if (!workerId) throw new Error('valid worker_id required');
+  const attempted = galleryVins(body.attempted_vins);
+  const release = galleryVins(body.release_vins).filter(v => !attempted.includes(v));
+  let attemptedCount = 0, releasedCount = 0;
+  if (attempted.length) {
+    const rows = await galleryPatch(env, { select: 'vin', gallery_claimed_by: `eq.${workerId}`,
+      vin: `in.(${attempted.join(',')})` },
+      { gallery_attempted_at: new Date().toISOString(), gallery_claimed_by: null, gallery_claim_expires_at: null });
+    attemptedCount = Array.isArray(rows) ? rows.length : 0;
+  }
+  if (release.length) {
+    const rows = await galleryPatch(env, { select: 'vin', gallery_claimed_by: `eq.${workerId}`,
+      vin: `in.(${release.join(',')})` },
+      { gallery_claimed_by: null, gallery_claim_expires_at: null });
+    releasedCount = Array.isArray(rows) ? rows.length : 0;
+  }
+  return { attempted: attemptedCount, released: releasedCount };
+}
+async function heartbeatGalleryChunk(env, body) {
+  const workerId = galleryWorkerId(body);
+  if (!workerId) throw new Error('valid worker_id required');
+  const vins = galleryVins(body.vins);
+  if (!vins.length) return { extended: 0 };
+  const expires = new Date(Date.now() + GALLERY_QUEUE_LEASE_MS).toISOString();
+  const rows = await galleryPatch(env, { select: 'vin', gallery_claimed_by: `eq.${workerId}`,
+    vin: `in.(${vins.join(',')})` }, { gallery_claim_expires_at: expires });
+  return { extended: Array.isArray(rows) ? rows.length : 0, lease_expires_at: expires };
+}
+
 async function listBucketDir(env, prefix) {
   const rows = await sbFetch(env, '/storage/v1/object/list/trade-photos', { method: 'POST', body: JSON.stringify({ prefix, limit: 1000, sortBy: { column: 'name', order: 'asc' } }) });
   return Array.isArray(rows) ? rows : [];
@@ -1002,6 +1220,21 @@ export default {
         return Response.json({ error: String(e && e.message || e) }, { status: 500 });
       }
     }
+    if (url.pathname.startsWith('/gallery/')) {
+      const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'x-import-secret, content-type', 'Access-Control-Allow-Methods': 'POST, OPTIONS' };
+      if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: { ...cors, 'Access-Control-Max-Age': '86400' } });
+      if (request.method !== 'POST') return new Response('not found', { status: 404, headers: cors });
+      try {
+        if (!authorized(request, env)) return Response.json({ error: 'unauthorized' }, { status: 401, headers: cors });
+        const body = await request.json().catch(() => ({}));
+        if (url.pathname === '/gallery/claim') return Response.json(await claimGalleryChunk(env, body), { headers: cors });
+        if (url.pathname === '/gallery/complete') return Response.json(await completeGalleryChunk(env, body), { headers: cors });
+        if (url.pathname === '/gallery/heartbeat') return Response.json(await heartbeatGalleryChunk(env, body), { headers: cors });
+        return new Response('not found', { status: 404, headers: cors });
+      } catch (e) {
+        return Response.json({ error: String(e && e.message || e).slice(0, 300) }, { status: 500, headers: cors });
+      }
+    }
     // /push is called cross-origin from a dealer-site page in a real
     // browser (the Akamai workaround: inventory is collected through
     // the browser and pushed here), so it needs CORS. The
@@ -1028,6 +1261,33 @@ export default {
         }
         const result = await supabaseUpsert(env, vehicles.map(v => ({ is_active: true, ...v, store: v.store || storeFor(v) })));
         return Response.json(result, { headers: cors });
+      } catch (e) {
+        return Response.json({ error: String(e && e.message || e).slice(0, 200) }, { status: 500, headers: cors });
+      }
+    }
+    // /lead-text is called cross-origin from nwacarguy.com right after a
+    // trade lead is stored, so it needs CORS like /push. There is no
+    // shared-secret header here — the gate is the consent check inside
+    // sendLeadTextAck (a fresh text_consent lead with a matching phone
+    // number must exist in Supabase), which keeps the endpoint from
+    // being usable to text arbitrary numbers.
+    if (request.method === 'OPTIONS' && url.pathname === '/lead-text') {
+      return new Response(null, {
+        status: 204,
+        headers: {
+          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Allow-Methods': 'POST, OPTIONS',
+          'Access-Control-Allow-Headers': 'content-type',
+          'Access-Control-Max-Age': '86400'
+        }
+      });
+    }
+    if (request.method === 'POST' && url.pathname === '/lead-text') {
+      const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'content-type' };
+      try {
+        const body = await request.json().catch(() => ({}));
+        const { status, payload } = await sendLeadTextAck(env, body);
+        return Response.json(payload, { status, headers: cors });
       } catch (e) {
         return Response.json({ error: String(e && e.message || e).slice(0, 200) }, { status: 500, headers: cors });
       }

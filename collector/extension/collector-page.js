@@ -17,6 +17,12 @@
 //     with ?autorun=1, the page runs collect + gallery top-up
 //     hands-free, records the run, and closes its own tab. A page
 //     opened any other way NEVER closes itself.
+//
+// v1.2.2 adds the cross-run overlap lock: every run start (button
+// click, open-and-collect, auto-run) first acquires the core's
+// run lock (chrome.storage: nwaRunLock) and heartbeats it while
+// working; a start that finds a live run is refused with a clear
+// message instead of running a duplicate alongside it.
 (function () {
   var NWA = window.NWACollector;
   var logEl = document.getElementById('log');
@@ -41,6 +47,7 @@
 
   /* ---------------- progress rendering ---------------- */
   function progress(evt) {
+    beatLock(); // progress means the run is alive — keep the lock fresh
     if (evt.type === 'source-start') {
       line('— ' + (evt.source.label || evt.source.site + ' ' + evt.source.condition) + ' —');
     } else if (evt.type === 'page') {
@@ -72,6 +79,16 @@
         var storeParts = Object.keys(e.stores).sort().map(function (k) { return k + ': ' + e.stores[k]; });
         if (storeParts.length) line('  stores collected — ' + storeParts.join(' · '));
       }
+    } else if (evt.type === 'gallery-queue-scan') {
+      line('  shared queue: ' + evt.thinTotal + ' thin vehicle(s) in the database, ' + evt.claimable + ' unclaimed, ' + evt.activeWorkers + '/' + evt.maxWorkers + ' gallery worker(s) already active');
+    } else if (evt.type === 'gallery-queue-claim') {
+      line('  claimed chunk ' + evt.chunk + ' — ' + evt.count + ' vehicle(s): ' + evt.stocks.join(', '), 'ok');
+    } else if (evt.type === 'gallery-queue-chunk-done') {
+      line('  chunk ' + evt.chunk + ' done — filled ' + evt.filled + ', kept stored ' + evt.keptStored + ', failed ' + evt.failed + ' (' + evt.filledTotal + ' filled by this instance so far)', evt.failed ? 'warn' : 'ok');
+    } else if (evt.type === 'gallery-queue-empty') {
+      line(evt.reason === 'workers_full'
+        ? '  shared queue already has the maximum gallery workers active — this instance will not add more load'
+        : '  no unclaimed thin vehicles remain for this instance', 'warn');
     } else if (evt.type === 'gallery-vehicle') {
       var v = evt.vehicle;
       line('  photos ' + evt.done + '/' + evt.total + ' — stock ' + (v.stock_number || '?') + ': ' + (evt.improved ? 'gallery filled (' + evt.harvested + ' photos found)' : 'kept stored photos (' + evt.stored + ')'), evt.improved ? 'ok' : '');
@@ -115,7 +132,7 @@
     } else if (saved.nwaLastSuccessAt) {
       nextRunEl.textContent = 'about ' + fmtTime(saved.nwaLastSuccessAt + 3 * 60 * 60 * 1000) + ' (while Chrome is open; sooner if a catch-up is due)';
     } else {
-      nextRunEl.textContent = 'on the next Chrome start (catch-up), then about every 3 hours';
+      nextRunEl.textContent = 'on the next Chrome start (catch-up), then about once a day';
     }
   }
   async function recordRun(summaryText, success) {
@@ -180,6 +197,67 @@
     }
   }
 
+  /* ---------------- cross-run overlap lock (v1.2.2) ----------------
+     The core owns the rules (NWACollector.acquireRunLock & friends);
+     this is the storage glue. One lock per browser profile, shared
+     by every collector tab and the background scheduler: whoever
+     holds it is the only run allowed to work. */
+  var runToken = null;
+  var lockBeatTimer = null;
+  var lastBeatAt = 0;
+
+  function makeRunToken() {
+    return Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+  }
+
+  // Refresh our heartbeat stamp (at most one storage write per
+  // ~20s; called on progress events and on a 30s timer, so even a
+  // throttled background tab beats well inside the 3-minute
+  // staleness window).
+  async function beatLock() {
+    if (!runToken) return;
+    var now = Date.now();
+    if (now - lastBeatAt < 20000) return;
+    lastBeatAt = now;
+    var key = NWA.RUN_LOCK_KEY;
+    var saved = await storageGet([key]);
+    var next = NWA.refreshRunLock(saved[key] || null, runToken, now);
+    if (next) { var obj = {}; obj[key] = next; await storageSet(obj); }
+  }
+
+  // Acquire the lock for a run of the given kind ('collect',
+  // 'harvest', 'auto'). Returns true when this page may run. On
+  // refusal it logs exactly why and returns false — the caller
+  // must not start any work.
+  async function beginRun(kind) {
+    var key = NWA.RUN_LOCK_KEY;
+    var saved = await storageGet([key]);
+    var res = NWA.acquireRunLock(saved[key] || null, { token: makeRunToken(), kind: kind, now: Date.now() });
+    if (!res.acquired) {
+      var held = res.heldBy || {};
+      line('Another run is already in progress — a ' + (held.kind || 'collector') + ' run started ' + fmtTime(held.startedAt) + ' and is still working. This start was refused so the two runs don\'t collide; wait for that run to finish, then try again.', 'err');
+      return false;
+    }
+    if (res.tookOver) line('Taking over from a run that stopped without finishing (its heartbeat went stale) — starting fresh.', 'warn');
+    runToken = res.lock.token;
+    lastBeatAt = res.lock.heartbeatAt;
+    var obj = {}; obj[key] = res.lock; await storageSet(obj);
+    lockBeatTimer = setInterval(beatLock, 30000);
+    return true;
+  }
+
+  // Release the lock — only if the stamp is still ours.
+  async function endRun() {
+    if (lockBeatTimer) { clearInterval(lockBeatTimer); lockBeatTimer = null; }
+    if (!runToken) return;
+    var key = NWA.RUN_LOCK_KEY;
+    var saved = await storageGet([key]);
+    if (NWA.releaseRunLock(saved[key] || null, runToken)) {
+      var obj = {}; obj[key] = null; await storageSet(obj);
+    }
+    runToken = null;
+  }
+
   /* ---------------- runs ---------------- */
   function setBusy(on) {
     busy = on;
@@ -200,14 +278,8 @@
   }
 
   async function doHarvest() {
-    if (!lastVehicles) {
-      line('Harvest needs the vehicle list — collecting inventory first (this also refreshes the site)…');
-      await doCollect();
-    }
-    if (!lastVehicles) { line('No vehicle list available — harvest cannot run.', 'err'); return null; }
-    line('— Harvesting full photo galleries —');
-    var g = await NWA.runGalleryPass(lastVehicles, { fetchVdpHtml: fetchVdpHtml }, progress);
-    return g;
+    line('— Harvesting full photo galleries from the shared queue —');
+    return NWA.runSharedGalleryQueue({ fetchVdpHtml: fetchVdpHtml }, progress);
   }
 
   function closeOwnTabSoon() {
@@ -221,6 +293,12 @@
   }
 
   async function runAuto() {
+    if (!await beginRun('auto')) {
+      // Another run holds the lock — do not record anything (the
+      // live run owns the status panel) and do not linger.
+      closeOwnTabSoon();
+      return;
+    }
     setBusy(true);
     try {
       line('Automatic run (' + (params.get('trigger') || 'scheduled') + ') — collecting inventory…');
@@ -239,24 +317,28 @@
       await recordRun('auto: FAILED — ' + (e && e.message || e), false);
     } finally {
       setBusy(false);
+      await endRun();
       closeOwnTabSoon();
     }
   }
 
   collectBtn.addEventListener('click', async function () {
     if (busy) return;
-    setBusy(true);
     logEl.textContent = '';
+    if (!await beginRun('collect')) return;
+    setBusy(true);
     try {
       var summary = await doCollect();
       await recordRun('manual collect: ' + summary.totalCollected + ' collected, ' + summary.totalPushed + ' pushed', summary.totalPushed > 0 && !summary.failures.length);
     } catch (e) {
       line('ERROR: ' + (e && e.message || e), 'err');
-    } finally { setBusy(false); }
+    } finally { setBusy(false); await endRun(); }
   });
 
   harvestBtn.addEventListener('click', async function () {
     if (busy) return;
+    // No local run lock: inventory remains single-runner, while the
+    // server queue safely coordinates 2-3 gallery instances.
     setBusy(true);
     try {
       var g = await doHarvest();
@@ -269,7 +351,7 @@
   autoRunToggle.addEventListener('change', async function () {
     await storageSet({ nwaAutoRunEnabled: !!autoRunToggle.checked });
     line(autoRunToggle.checked
-      ? 'Automatic runs ENABLED on this computer. While Chrome is open it will collect about every 3 hours and top up galleries.'
+      ? 'Automatic runs ENABLED on this computer. While Chrome is open it will collect about once a day and top up galleries.'
       : 'Automatic runs turned OFF on this computer.', 'warn');
     renderStatus();
   });
@@ -278,13 +360,15 @@
     logEl.textContent = '';
     renderStatus();
     if (isAutoRun) { runAuto(); return; }
-    // Manual open: exactly the v1 behavior — collect on load.
+    // Manual open: exactly the v1 behavior — collect on load,
+    // unless another tab's run already holds the lock (v1.2.2).
+    if (!await beginRun('collect')) return;
     setBusy(true);
     try {
       var summary = await doCollect();
       await recordRun('manual collect: ' + summary.totalCollected + ' collected, ' + summary.totalPushed + ' pushed', summary.totalPushed > 0 && !summary.failures.length);
     } catch (e) {
       line('ERROR: ' + (e && e.message || e), 'err');
-    } finally { setBusy(false); }
+    } finally { setBusy(false); await endRun(); }
   });
 })();
