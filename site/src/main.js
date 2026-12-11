@@ -1113,13 +1113,11 @@ async function submitTrade(event) {
   if (fd.get('text_consent') === 'on' && phoneVal) {
     notifyLeadText({ name, phone: phoneVal, vehicle: `${year} ${make} ${model}`.trim(), source: 'trade-widget' });
   }
-  try {
-    sessionStorage.setItem('nwa-trade-context', JSON.stringify({
-      name, phone: phoneVal, intent,
-      vehicle: `${year} ${make} ${model}`.trim(),
-      mileage: mileageFmt
-    }));
-  } catch { /* private mode — photo flow will ask again */ }
+  writeTradeContext({
+    name, phone: phoneVal, intent,
+    vehicle: `${year} ${make} ${model}`.trim(),
+    mileage: mileageFmt
+  });
   form.reset();
   msg.textContent = `Got your trade info, thank you. A real manager appraises every trade, so I'll text you an actual number we can write a check for ${promise}. If you need me before then, call or text me at ${PHONE}.`;
   const next = document.querySelector('#trade-next');
@@ -1128,8 +1126,14 @@ async function submitTrade(event) {
 
 /* ------------------------------------------------------------ photo flow */
 // Guided trade-in photo capture, modeled on the PAVE/Driveway flow:
-// texted link -> full-screen mobile web flow -> outline overlay per
-// shot -> real-time quality gate -> review -> submit.
+// texted link -> full-screen mobile web flow -> LIVE camera with the
+// shot outline overlaid on the view -> quality gate (resolution /
+// exposure / blur) -> AI content check on the Worker (is this really
+// the VIN sticker / the odometer / the front of the vehicle?) ->
+// review -> submit. There is no file upload anywhere in this flow,
+// deliberately: an upload lets a customer send any picture they
+// already have, and the quality gate alone cannot tell a photo of
+// the vehicle from a photo of a screen.
 const SHOTS = [
   { key: 'vin', label: 'VIN barcode', required: true, outline: 'vin', instruction: "Open the driver door and photograph the VIN barcode sticker on the door frame, inside the frame lines." },
   { key: 'odometer', label: 'Odometer', required: true, outline: 'dash', instruction: 'Start the vehicle and photograph the dash so the mileage reading is clear.' },
@@ -1176,13 +1180,34 @@ function outlineSVG(type) {
   }
 }
 
+// The shot outline stretched to fill the live camera stage exactly
+// (the SVGs are drawn on a 440x240 canvas; preserveAspectRatio="none"
+// lets the stage shape them), so the dashed frame the customer lines
+// the vehicle up with is the frame the captured photo is cropped to.
+function overlaySVG(type) {
+  return outlineSVG(type).replace('<svg ', '<svg preserveAspectRatio="none" ');
+}
+
 let photoState = null;
+
+const TRADE_CONTEXT_KEY = 'nwa-trade-context';
 
 function readTradeContext() {
   try {
-    const raw = sessionStorage.getItem('nwa-trade-context');
+    const raw = sessionStorage.getItem(TRADE_CONTEXT_KEY) || localStorage.getItem(TRADE_CONTEXT_KEY);
     return raw ? JSON.parse(raw) : null;
   } catch { return null; }
+}
+
+// Written by the trade form AND by the photo flow's prep screen, to
+// BOTH storages: sessionStorage covers the same-tab handoff, and
+// localStorage means the customer enters their info exactly once —
+// not again in a new tab, not again on a return visit to finish the
+// photos, not a third time anywhere.
+function writeTradeContext(ctx) {
+  const raw = JSON.stringify(ctx);
+  try { sessionStorage.setItem(TRADE_CONTEXT_KEY, raw); } catch { /* private mode */ }
+  try { localStorage.setItem(TRADE_CONTEXT_KEY, raw); } catch { /* private mode */ }
 }
 
 function freshPhotoState() {
@@ -1202,9 +1227,9 @@ function freshPhotoState() {
   };
 }
 
-function loadImageFromFile(file) {
+function loadImageFromBlob(blob) {
   return new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(file);
+    const url = URL.createObjectURL(blob);
     const img = new Image();
     img.onload = () => resolve({ img, url });
     img.onerror = reject;
@@ -1213,8 +1238,8 @@ function loadImageFromFile(file) {
 }
 
 // Client-side quality gate: resolution, exposure, blur (Laplacian variance).
-async function analyzePhoto(file) {
-  const { img, url } = await loadImageFromFile(file);
+async function analyzePhoto(blob) {
+  const { img, url } = await loadImageFromBlob(blob);
   const W = img.naturalWidth;
   const H = img.naturalHeight;
   const aw = 480;
@@ -1259,10 +1284,10 @@ async function analyzePhoto(file) {
   lvar /= lcount;
 
   const issues = [];
-  if (Math.max(W, H) < 1200) issues.push({ code: 'low-resolution', text: 'That photo came through at low resolution. Move a little closer and retake it.' });
+  if (Math.max(W, H) < 1000) issues.push({ code: 'low-resolution', text: 'That photo came through at low resolution. Move a little closer and retake it.' });
   if (mean < 35) issues.push({ code: 'too-dark', text: 'That photo is too dark to appraise. Move the vehicle into better light and retake it.' });
   else if (mean > 228 || clippedFrac > 0.4) issues.push({ code: 'washed-out', text: 'That photo is washed out. Shade the vehicle, turn off the flash, and retake it.' });
-  if (lvar < 30) issues.push({ code: 'blurry', text: 'That photo looks blurry. Hold the phone steady, tap the vehicle on screen to focus, and retake it.' });
+  if (lvar < 30) issues.push({ code: 'blurry', text: 'That photo looks blurry. Hold the phone steady, give the camera a second to focus, and retake it.' });
 
   // Compressed copy for upload: max dimension 1600, JPEG 0.82.
   const scale = Math.min(1, 1600 / Math.max(W, H));
@@ -1271,9 +1296,156 @@ async function analyzePhoto(file) {
   const bc = document.createElement('canvas');
   bc.width = bw; bc.height = bh;
   bc.getContext('2d').drawImage(img, 0, 0, bw, bh);
-  const blob = await new Promise(res => bc.toBlob(res, 'image/jpeg', 0.82));
+  const outBlob = await new Promise(res => bc.toBlob(res, 'image/jpeg', 0.82));
   URL.revokeObjectURL(url);
-  return { issues, blob, width: W, height: H, thumbUrl: URL.createObjectURL(blob) };
+  return { issues, blob: outBlob, width: W, height: H, thumbUrl: URL.createObjectURL(outBlob) };
+}
+
+/* ------------------------------------------------------- live camera
+   Photos in this flow are taken with the phone's camera INSIDE this
+   page. There is no file picker anywhere in the flow, on purpose: an
+   upload lets a customer send any picture they already have, and the
+   quality gate alone cannot tell the difference (a photo of a screen
+   passes resolution/exposure/blur with ease). The stream is held in
+   module state and every track is stopped the moment the live stage
+   leaves the screen — see renderPhotoApp and route(). */
+let camStream = null;
+let camStarting = null;
+let camError = false;
+
+function stopCamera() {
+  if (camStream) {
+    camStream.getTracks().forEach(t => t.stop());
+    camStream = null;
+  }
+  camStarting = null;
+}
+
+async function ensureCamera(video) {
+  if (camStream && camStream.active) {
+    video.srcObject = camStream;
+    await video.play().catch(() => {});
+    return true;
+  }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return false;
+  if (!camStarting) {
+    camStarting = navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false })
+      .then(stream => { camStream = stream; camStarting = null; return stream; })
+      .catch(err => { camStarting = null; throw err; });
+  }
+  const stream = await camStarting;
+  if (!video.isConnected) return false;
+  video.srcObject = stream;
+  await video.play().catch(() => {});
+  return true;
+}
+
+// Called after a live capture stage renders. On failure it sets
+// camError and re-renders, which swaps the stage for the camera
+// message + retry button (and does not call back in here).
+function initCamera(video) {
+  if (!video || camError) return;
+  ensureCamera(video).then(ok => {
+    if (!ok && video.isConnected && !camError) { camError = true; renderPhotoApp(); }
+  }).catch(() => {
+    if (video.isConnected && !camError) { camError = true; renderPhotoApp(); }
+  });
+}
+
+// Capture exactly what the customer saw inside the stage: the stage
+// is 4:3 and the video fills it with object-fit: cover, so crop the
+// video frame the same way cover does and draw only that region.
+function captureFrameBlob(video) {
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  if (!vw || !vh) return Promise.resolve(null);
+  const target = 4 / 3;
+  let sw, sh, sx, sy;
+  if (vw / vh > target) {
+    sh = vh; sw = Math.round(vh * target); sx = Math.round((vw - sw) / 2); sy = 0;
+  } else {
+    sw = vw; sh = Math.round(vw / target); sx = 0; sy = Math.round((vh - sh) / 2);
+  }
+  const c = document.createElement('canvas');
+  c.width = sw; c.height = sh;
+  c.getContext('2d').drawImage(video, sx, sy, sw, sh, 0, 0, sw, sh);
+  return new Promise(res => c.toBlob(res, 'image/jpeg', 0.92));
+}
+
+/* ------------------------------------------------- content checking
+   The quality gate proves a photo is sharp and lit; it says nothing
+   about what the photo IS. So every captured frame also goes to the
+   Worker's /verify-photo endpoint, where a vision model answers a
+   strict yes/no: is this actually the VIN sticker / the odometer /
+   the front of the vehicle? The photo is accepted ONLY on a yes.
+   Any failure — wrong content, endpoint down, network error — fails
+   closed with a retake. There is no "use it anyway". */
+const VERIFY_URL = 'https://nwa-inventory-importer.jeremyphillips31.workers.dev/verify-photo';
+
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result).split(',')[1] || '');
+    r.onerror = reject;
+    r.readAsDataURL(blob);
+  });
+}
+
+async function verifyShotContent(shotKey, blob) {
+  const image = await blobToBase64(blob);
+  const res = await fetch(VERIFY_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ shot: shotKey, image })
+  });
+  if (!res.ok) throw new Error(`verify ${res.status}`);
+  return res.json();
+}
+
+// Runs a captured frame through the quality gate, then (only if the
+// quality gate passes) the content check. Returns { verdict, analysis }.
+async function checkCapturedPhoto(shotKey, blob) {
+  const analysis = await analyzePhoto(blob);
+  if (analysis.issues.length) return { verdict: 'fail', analysis };
+  try {
+    const v = await verifyShotContent(shotKey, analysis.blob);
+    if (v && v.ok) return { verdict: 'pass', analysis };
+    return {
+      verdict: 'fail',
+      analysis: { ...analysis, issues: [{ code: 'content', text: (v && v.reason) || 'That photo does not show what this shot needs. Retake it.' }] }
+    };
+  } catch {
+    return {
+      verdict: 'fail',
+      analysis: { ...analysis, issues: [{ code: 'verify-error', text: "That photo couldn't be checked — retake it." }] }
+    };
+  }
+}
+
+// The live stage shared by the shot screen and the damage screen:
+// video feed with the outline on top of it, or — when the camera
+// could not open — the explanation and a retry button. There is no
+// other way to supply a photo.
+function cameraStageHTML(outlineType) {
+  if (camError) {
+    return `
+    <div class="cam-stage cam-stage-error">
+      <div class="cam-error">
+        <p><strong>The camera didn't open.</strong> These photos have to be taken with your phone's camera, right here on this page — that's what lets a manager trust them enough to put a firm number on your trade. Allow camera access for this site in your browser settings, then try again.</p>
+        <button class="btn-amber" id="cam-retry" type="button">Try the camera again</button>
+      </div>
+    </div>`;
+  }
+  return `
+    <div class="cam-stage">
+      <video id="shot-video" autoplay playsinline muted></video>
+      <div class="cam-overlay">${overlaySVG(outlineType)}</div>
+    </div>`;
+}
+
+function wireCameraRetry() {
+  const retry = document.querySelector('#cam-retry');
+  if (retry) retry.addEventListener('click', () => { camError = false; renderPhotoApp(); });
 }
 
 function photoTopbarHTML() {
@@ -1309,6 +1481,12 @@ function photoTopbarHTML() {
 function renderPhotoApp() {
   if (!photoState) photoState = freshPhotoState();
   const s = photoState;
+  // The camera runs only while a live capture stage is on screen.
+  // Every other state — verdict, prep, review, done — stops the
+  // tracks so the camera light is never on behind a still photo.
+  const liveStage = (s.screen === 'capture' && !s.pending) ||
+    (s.screen === 'damage' && s.damagePending && s.damagePending.verdict === 'live');
+  if (!liveStage) stopCamera();
   if (s.screen === 'prep') return renderPhotoPrep();
   if (s.screen === 'capture') return renderPhotoCapture();
   if (s.screen === 'damage') return renderPhotoDamage();
@@ -1367,6 +1545,8 @@ function renderPhotoPrep() {
         alert('Check the text consent box so I can text you your number.');
         return;
       }
+      writeTradeContext({ name: s.contact.name, phone: s.contact.phone, vehicle: s.contact.vehicle, mileage: s.contact.mileage, intent: s.contact.intent || '' });
+      s.hasContext = true;
     }
     s.screen = 'capture';
     s.idx = 0;
@@ -1383,10 +1563,10 @@ function renderPhotoCapture() {
     body = `
       <h2>${esc(shot.label)}</h2>
       <p>${esc(shot.instruction)}</p>
-      <div class="outline-stage">${outlineSVG(shot.outline)}</div>
+      ${cameraStageHTML(shot.outline)}
       <div class="photo-actions">
-        <label class="btn-amber file-trigger">Take photo<input type="file" id="shot-file" accept="image/*" capture="environment" /></label>
-        <button class="link-btn" id="shot-skip" type="button">Skip this shot</button>
+        ${camError ? '' : '<button class="btn-amber" id="shot-capture" type="button">Take photo</button>'}
+        ${shot.required ? '' : '<button class="link-btn" id="shot-skip" type="button">Skip this shot</button>'}
       </div>`;
   } else if (pending.verdict === 'checking') {
     body = `
@@ -1394,15 +1574,13 @@ function renderPhotoCapture() {
       <p>Checking that photo...</p>
       <img class="shot-preview" src="${pending.analysis.thumbUrl}" alt="Your ${esc(shot.label)} photo" />`;
   } else if (pending.verdict === 'fail') {
-    const attempts = (s.results[shot.key]?.attempts || 0);
     body = `
       <h2>${esc(shot.label)}</h2>
       <img class="shot-preview" src="${pending.analysis.thumbUrl}" alt="Your ${esc(shot.label)} photo" />
       <div class="check-note bad">${pending.analysis.issues.map(i => esc(i.text)).join('<br>')}</div>
       <div class="photo-actions">
-        <label class="btn-amber file-trigger">Retake photo<input type="file" id="shot-file" accept="image/*" capture="environment" /></label>
-        ${attempts >= 2 ? '<button class="btn-ghost" id="shot-use-anyway" type="button">Use it anyway</button>' : ''}
-        <button class="link-btn" id="shot-skip" type="button">Skip this shot</button>
+        <button class="btn-amber" id="shot-retake" type="button">Retake photo</button>
+        ${shot.required ? '' : '<button class="link-btn" id="shot-skip" type="button">Skip this shot</button>'}
       </div>`;
   } else {
     body = `
@@ -1411,7 +1589,7 @@ function renderPhotoCapture() {
       <div class="check-note good">That one works.</div>
       <div class="photo-actions">
         <button class="btn-amber" id="shot-next" type="button">${s.idx + 1 >= TOTAL_SHOTS ? 'Continue' : 'Next shot'}</button>
-        <label class="btn-ghost file-trigger" style="text-align:center;">Retake<input type="file" id="shot-file" accept="image/*" capture="environment" /></label>
+        <button class="btn-ghost" id="shot-retake" type="button">Retake</button>
       </div>`;
   }
   app.innerHTML = `
@@ -1419,18 +1597,17 @@ function renderPhotoCapture() {
     ${photoTopbarHTML()}
     <div class="photo-main">${body}</div>
   </div>`;
-  const fileInput = document.querySelector('#shot-file');
-  if (fileInput) fileInput.addEventListener('change', e => handleShotFile(e.target.files[0]));
+  if (!pending) {
+    initCamera(document.querySelector('#shot-video'));
+    wireCameraRetry();
+    const cap = document.querySelector('#shot-capture');
+    if (cap) cap.addEventListener('click', handleShotCapture);
+  }
+  const retake = document.querySelector('#shot-retake');
+  if (retake) retake.addEventListener('click', () => { s.pending = null; renderPhotoApp(); });
   const skip = document.querySelector('#shot-skip');
   if (skip) skip.addEventListener('click', () => {
     s.results[shot.key] = { status: 'skipped', attempts: s.results[shot.key]?.attempts || 0 };
-    s.pending = null;
-    advanceShot();
-  });
-  const useAnyway = document.querySelector('#shot-use-anyway');
-  if (useAnyway) useAnyway.addEventListener('click', () => {
-    const a = s.pending.analysis;
-    s.results[shot.key] = { status: 'flagged', blob: a.blob, thumbUrl: a.thumbUrl, issues: a.issues, width: a.width, height: a.height, attempts: s.results[shot.key]?.attempts || 0 };
     s.pending = null;
     advanceShot();
   });
@@ -1438,26 +1615,37 @@ function renderPhotoCapture() {
   if (next) next.addEventListener('click', () => { s.pending = null; advanceShot(); });
 }
 
-async function handleShotFile(file) {
+async function handleShotCapture() {
   const s = photoState;
+  if (!s) return;
   const shot = SHOTS[s.idx];
-  if (!file) return;
-  s.pending = { verdict: 'checking', analysis: { thumbUrl: URL.createObjectURL(file) } };
-  renderPhotoApp();
-  try {
-    const analysis = await analyzePhoto(file);
-    const prevAttempts = s.results[shot.key]?.attempts || 0;
-    if (analysis.issues.length) {
-      s.results[shot.key] = { status: 'attempt', attempts: prevAttempts + 1 };
-      s.pending = { verdict: 'fail', analysis };
-    } else {
-      s.results[shot.key] = { status: 'ok', blob: analysis.blob, thumbUrl: analysis.thumbUrl, issues: [], width: analysis.width, height: analysis.height, attempts: prevAttempts };
-      s.pending = { verdict: 'pass', analysis };
-    }
-  } catch {
-    s.pending = { verdict: 'fail', analysis: { thumbUrl: '', issues: [{ code: 'unreadable', text: 'That photo could not be read. Retake it.' }] } };
-    s.results[shot.key] = { status: 'attempt', attempts: (s.results[shot.key]?.attempts || 0) + 1 };
+  const video = document.querySelector('#shot-video');
+  if (!video) return;
+  const blob = await captureFrameBlob(video);
+  stopCamera();
+  const prevAttempts = s.results[shot.key]?.attempts || 0;
+  if (!blob) {
+    s.results[shot.key] = { status: 'attempt', attempts: prevAttempts + 1 };
+    s.pending = { verdict: 'fail', analysis: { thumbUrl: '', issues: [{ code: 'unreadable', text: 'That photo could not be taken. Retake it.' }] } };
+    renderPhotoApp();
+    return;
   }
+  s.pending = { verdict: 'checking', analysis: { thumbUrl: URL.createObjectURL(blob) } };
+  renderPhotoApp();
+  let outcome;
+  try {
+    outcome = await checkCapturedPhoto(shot.key, blob);
+  } catch {
+    outcome = { verdict: 'fail', analysis: { thumbUrl: URL.createObjectURL(blob), issues: [{ code: 'unreadable', text: 'That photo could not be read. Retake it.' }] } };
+  }
+  if (photoState !== s) return; // navigated away while it was checking
+  if (outcome.verdict === 'pass') {
+    const a = outcome.analysis;
+    s.results[shot.key] = { status: 'ok', blob: a.blob, thumbUrl: a.thumbUrl, issues: [], width: a.width, height: a.height, attempts: prevAttempts };
+  } else {
+    s.results[shot.key] = { status: 'attempt', attempts: prevAttempts + 1 };
+  }
+  s.pending = outcome;
   renderPhotoApp();
 }
 
@@ -1482,18 +1670,25 @@ function renderPhotoDamage() {
   const items = s.damage.map((r, i) => `
     <div class="review-item">
       <img src="${r.thumbUrl}" alt="Damage close-up ${i + 1}" />
-      <div class="r-body"><b>Damage close-up ${i + 1}</b>${r.status === 'flagged' ? '<span class="flag">Flagged: ' + esc(r.issues.map(x => x.code).join(', ')) + '</span>' : 'Looks good'}</div>
+      <div class="r-body"><b>Damage close-up ${i + 1}</b>Looks good</div>
     </div>`).join('');
   let pendingBlock = '';
   if (s.damagePending) {
     const p = s.damagePending;
-    if (p.verdict === 'fail') {
+    if (p.verdict === 'live') {
+      pendingBlock = `
+        <p>Line the damage up inside the frame and take the photo.</p>
+        ${cameraStageHTML('damage')}
+        <div class="photo-actions">
+          ${camError ? '' : '<button class="btn-amber" id="dmg-capture" type="button">Take photo</button>'}
+          <button class="link-btn" id="dmg-discard" type="button">Cancel</button>
+        </div>`;
+    } else if (p.verdict === 'fail') {
       pendingBlock = `
         <img class="shot-preview" src="${p.analysis.thumbUrl}" alt="Damage photo to check" />
         <div class="check-note bad">${p.analysis.issues.map(i => esc(i.text)).join('<br>')}</div>
         <div class="photo-actions">
-          <label class="btn-amber file-trigger">Retake photo<input type="file" id="dmg-file" accept="image/*" capture="environment" /></label>
-          ${(s.damageAttempts || 0) >= 2 ? '<button class="btn-ghost" id="dmg-use" type="button">Use it anyway</button>' : ''}
+          <button class="btn-amber" id="dmg-retake" type="button">Retake photo</button>
           <button class="link-btn" id="dmg-discard" type="button">Discard this one</button>
         </div>`;
     } else if (p.verdict === 'pass') {
@@ -1502,7 +1697,7 @@ function renderPhotoDamage() {
         <div class="check-note good">That one works.</div>
         <div class="photo-actions">
           <button class="btn-amber" id="dmg-keep" type="button">Keep this photo</button>
-          <label class="btn-ghost file-trigger" style="text-align:center;">Retake<input type="file" id="dmg-file" accept="image/*" capture="environment" /></label>
+          <button class="btn-ghost" id="dmg-retake" type="button">Retake</button>
         </div>`;
     } else {
       pendingBlock = '<p>Checking that photo...</p>';
@@ -1514,18 +1709,23 @@ function renderPhotoDamage() {
     <div class="photo-main">
       <h2>Any damage to show?</h2>
       <p>Dents, scratches, curb rash, a cracked windshield — close-ups of the flaws get you a number that holds up. Hiding them just moves the surprise to the store. Skip this if there is nothing to show.</p>
-      <div class="outline-stage">${outlineSVG('damage')}</div>
       ${items ? `<div class="review-grid">${items}</div>` : ''}
       ${pendingBlock}
       ${!s.damagePending ? `
       <div class="photo-actions">
-        <label class="btn-amber file-trigger">Add a damage photo<input type="file" id="dmg-file" accept="image/*" capture="environment" /></label>
+        <button class="btn-amber" id="dmg-add" type="button">Add a damage photo</button>
         <button class="btn-dark" id="dmg-done" type="button">Review my photos</button>
       </div>` : ''}
     </div>
   </div>`;
-  const fi = document.querySelector('#dmg-file');
-  if (fi) fi.addEventListener('change', e => handleDamageFile(e.target.files[0]));
+  const add = document.querySelector('#dmg-add');
+  if (add) add.addEventListener('click', () => { s.damagePending = { verdict: 'live' }; renderPhotoApp(); });
+  if (s.damagePending && s.damagePending.verdict === 'live') {
+    initCamera(document.querySelector('#shot-video'));
+    wireCameraRetry();
+    const cap = document.querySelector('#dmg-capture');
+    if (cap) cap.addEventListener('click', handleDamageCapture);
+  }
   const done = document.querySelector('#dmg-done');
   if (done) done.addEventListener('click', () => { s.screen = 'review'; renderPhotoApp(); });
   const keep = document.querySelector('#dmg-keep');
@@ -1536,35 +1736,36 @@ function renderPhotoDamage() {
     s.damageAttempts = 0;
     renderPhotoApp();
   });
-  const use = document.querySelector('#dmg-use');
-  if (use) use.addEventListener('click', () => {
-    const a = s.damagePending.analysis;
-    s.damage.push({ status: 'flagged', blob: a.blob, thumbUrl: a.thumbUrl, issues: a.issues, width: a.width, height: a.height });
-    s.damagePending = null;
-    s.damageAttempts = 0;
-    renderPhotoApp();
-  });
+  const retake = document.querySelector('#dmg-retake');
+  if (retake) retake.addEventListener('click', () => { s.damagePending = { verdict: 'live' }; renderPhotoApp(); });
   const discard = document.querySelector('#dmg-discard');
   if (discard) discard.addEventListener('click', () => { s.damagePending = null; renderPhotoApp(); });
 }
 
-async function handleDamageFile(file) {
+async function handleDamageCapture() {
   const s = photoState;
-  if (!file) return;
-  s.damagePending = { verdict: 'checking', analysis: { thumbUrl: URL.createObjectURL(file) } };
-  renderPhotoApp();
-  try {
-    const analysis = await analyzePhoto(file);
-    if (analysis.issues.length) {
-      s.damageAttempts = (s.damageAttempts || 0) + 1;
-      s.damagePending = { verdict: 'fail', analysis };
-    } else {
-      s.damagePending = { verdict: 'pass', analysis };
-    }
-  } catch {
+  if (!s) return;
+  const video = document.querySelector('#shot-video');
+  if (!video) return;
+  const blob = await captureFrameBlob(video);
+  stopCamera();
+  if (!blob) {
     s.damageAttempts = (s.damageAttempts || 0) + 1;
-    s.damagePending = { verdict: 'fail', analysis: { thumbUrl: '', issues: [{ code: 'unreadable', text: 'That photo could not be read. Retake it.' }] } };
+    s.damagePending = { verdict: 'fail', analysis: { thumbUrl: '', issues: [{ code: 'unreadable', text: 'That photo could not be taken. Retake it.' }] } };
+    renderPhotoApp();
+    return;
   }
+  s.damagePending = { verdict: 'checking', analysis: { thumbUrl: URL.createObjectURL(blob) } };
+  renderPhotoApp();
+  let outcome;
+  try {
+    outcome = await checkCapturedPhoto('damage', blob);
+  } catch {
+    outcome = { verdict: 'fail', analysis: { thumbUrl: URL.createObjectURL(blob), issues: [{ code: 'unreadable', text: 'That photo could not be read. Retake it.' }] } };
+  }
+  if (photoState !== s) return; // navigated away while it was checking
+  if (outcome.verdict === 'fail') s.damageAttempts = (s.damageAttempts || 0) + 1;
+  s.damagePending = outcome;
   renderPhotoApp();
 }
 
@@ -1577,7 +1778,7 @@ function renderPhotoReview() {
     }
     return `<div class="review-item">
       <img src="${r.thumbUrl}" alt="${esc(shot.label)}" />
-      <div class="r-body"><b>${esc(shot.label)}</b>${r.status === 'flagged' ? '<span class="flag">Flagged: ' + esc(r.issues.map(x => x.code).join(', ')) + '</span>' : 'Looks good'}<br><button class="link-btn" data-retake="${i}" type="button">Retake</button></div>
+      <div class="r-body"><b>${esc(shot.label)}</b>Looks good<br><button class="link-btn" data-retake="${i}" type="button">Retake</button></div>
     </div>`;
   }).join('');
   const dmg = s.damage.length ? `<p style="margin-top:6px;">Damage close-ups attached: ${s.damage.length}</p>` : '';
@@ -1628,18 +1829,17 @@ async function submitPhotos() {
       continue;
     }
     captured++;
-    const flagNote = r.status === 'flagged' ? ` — FLAGGED (${r.issues.map(x => x.code).join(', ')})` : '';
     const path = `${folder}/${shot.key}.jpg`;
     const { error } = await supabase.storage.from('trade-photos').upload(path, r.blob, { contentType: 'image/jpeg', upsert: true });
     if (!error) {
       uploaded++;
-      lines.push(`${shot.label}: uploaded to trade-photos/${path}${flagNote}`);
+      lines.push(`${shot.label}: uploaded to trade-photos/${path}`);
     } else {
-      lines.push(`${shot.label}: captured ${r.width}x${r.height}${flagNote} — UPLOAD FAILED: ${error.message}`);
+      lines.push(`${shot.label}: captured ${r.width}x${r.height} — UPLOAD FAILED: ${error.message}`);
     }
   }
   const uploadNote = captured > 0 && uploaded < captured
-    ? `\nNOTE: ${captured - uploaded} of ${captured} photos did not upload (storage bucket 'trade-photos' may not exist yet — see supabase/migrations/2026-12-07-trade-photos-bucket.sql). Photo metadata is recorded here; the photos themselves stayed on the customer's phone.`
+    ? `\nNOTE: ${captured - uploaded} of ${captured} photos did not upload (storage bucket 'trade-photos' may not exist yet — see supabase/migrations/2026-12-07-trade-photos-bucket.sql). Photo metadata is recorded here; the photos themselves were not saved.`
     : '';
   const message = `Trade photos for ${s.contact.vehicle || 'unspecified vehicle'}${s.contact.mileage ? `, ${s.contact.mileage} miles` : ''}. Submitted from the guided photo flow. Number promised: ${timingPromise()}.\n${lines.join('\n')}${uploadNote}`;
   const { error } = await supabase.from('leads').insert({
@@ -1675,7 +1875,7 @@ function renderPhotoDone() {
     ? 'Your trade info is in.'
     : r.uploaded === r.captured
       ? `Your info and all ${r.captured} photos are in.`
-      : `Your trade info is in. The photo upload did not go through on this end — I'll text you about the photos, or just bring the vehicle by and we'll look at it in person.`;
+      : `Your trade info is in. The photos did not come through on this end — I'll text you about them, or just bring the vehicle by and we'll look at it in person.`;
   app.innerHTML = `
   <div class="photo-app">
     ${photoTopbarHTML()}
@@ -1694,6 +1894,8 @@ function renderPhotoDone() {
 /* ---------------------------------------------------------------- router */
 function route() {
   const h = location.hash || '#/';
+  stopCamera();
+  camError = false;
   photoState = null;
   vehKey = null;
   const [path, qs] = h.split('?');

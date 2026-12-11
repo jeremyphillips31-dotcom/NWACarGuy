@@ -13,3 +13,9 @@ compatibility_date = "2026-06-13"
 # again.
 [triggers]
 crons = ["15 */6 * * *", "27 */6 * * *", "39 */6 * * *", "47 */6 * * *", "55 */6 * * *"]
+
+# Workers AI binding for POST /verify-photo (trade-photo content
+# checks in src/index.js). The live Worker's settings must carry the
+# same binding or the endpoint returns 503 and the site fails closed.
+[ai]
+binding = "AI"

@@ -861,6 +861,98 @@ async function sendLeadTextAck(env, body) {
   return { status: 200, payload: { sent: true, sid: data.sid || null } };
 }
 
+/* ------------------------------------------------- photo verification
+   POST /verify-photo: the guided trade-photo flow on nwacarguy.com
+   sends each captured photo here ({ shot, image: base64 JPEG }) after
+   its client-side quality checks pass. A Workers AI vision model
+   answers a strict YES/NO per shot: is this actually a photo of the
+   thing the shot asks for, taken of the real vehicle? The quality
+   gate alone (resolution / exposure / blur) happily accepted photos
+   of a phone screen as a VIN, an odometer, a front and a side view;
+   this endpoint is the gate that checks content. Needs the Workers
+   AI binding (env.AI); without it the endpoint returns 503 and the
+   site fails closed — the photo is not accepted. */
+const VERIFY_MODEL = '@cf/meta/llama-3.2-11b-vision-instruct';
+const VERIFY_MAX_BODY = 1572864; // ~1.5MB of JSON, base64 image included
+const VERIFY_REASON_34 = "That doesn't look like a corner view of your vehicle yet — stand at the corner, at an angle, and fit the whole vehicle inside the outline.";
+const VERIFY_REASON_SIDE = "That doesn't look like the side of your vehicle yet — stand square to the side and fit the whole side inside the outline.";
+const VERIFY_SHOTS = {
+  vin: {
+    subject: 'a vehicle VIN sticker or windshield VIN plate showing a barcode and a 17-character VIN',
+    reason: "That doesn't look like a VIN sticker yet — open the driver door and fill the frame with the barcode sticker on the door frame."
+  },
+  odometer: {
+    subject: "a vehicle's instrument cluster or dashboard showing a mileage (odometer) reading",
+    reason: "That doesn't look like the dash yet — start the vehicle and fill the frame with the instrument cluster so the mileage reading shows."
+  },
+  front: {
+    subject: 'the front of a real vehicle, seen straight-on from the front',
+    reason: "That doesn't look like the front of your vehicle yet — stand square in front of it and fit the whole front inside the outline."
+  },
+  rear: {
+    subject: 'the rear of a real vehicle, seen straight-on from behind',
+    reason: "That doesn't look like the back of your vehicle yet — stand square behind it and fit the whole rear inside the outline."
+  },
+  'driver-profile': { subject: 'the full driver side of a real vehicle, seen square from the side', reason: VERIFY_REASON_SIDE },
+  'passenger-profile': { subject: 'the full passenger side of a real vehicle, seen square from the side', reason: VERIFY_REASON_SIDE },
+  'front34-driver': { subject: 'a real vehicle seen from its front driver-side corner at a three-quarter angle', reason: VERIFY_REASON_34 },
+  'rear34-driver': { subject: 'a real vehicle seen from its rear driver-side corner at a three-quarter angle', reason: VERIFY_REASON_34 },
+  'front34-passenger': { subject: 'a real vehicle seen from its front passenger-side corner at a three-quarter angle', reason: VERIFY_REASON_34 },
+  'rear34-passenger': { subject: 'a real vehicle seen from its rear passenger-side corner at a three-quarter angle', reason: VERIFY_REASON_34 },
+  interior: {
+    subject: 'the interior of a real vehicle — front seats and dashboard, seen through an open driver door',
+    reason: "That doesn't look like the interior yet — open the driver door wide and photograph the front seats and dash."
+  },
+  wheel: {
+    subject: 'a close-up of a real vehicle wheel and tire',
+    reason: "That doesn't look like a wheel yet — get close to a front wheel so the tire and the wheel fill the frame."
+  },
+  damage: {
+    subject: 'a close-up of damage on a real vehicle — a dent, scratch, crack, or curb rash on the body, wheel, or glass of an actual vehicle',
+    reason: "That doesn't look like a close-up of your vehicle yet — get close to the damage so it fills the frame."
+  }
+};
+
+function verifyPrompt(subject) {
+  return `You are checking a photo submitted for a vehicle trade-in appraisal. Answer with exactly YES or NO and nothing else — no explanation, no extra words. Answer YES only if the photo clearly shows ${subject}, photographed directly from the real thing itself. If the photo shows a screen, a photo of a screen, a printed photo, a picture within a picture, or anything other than the real thing itself, answer NO. If the photo shows a different subject, or it is too unclear to be sure, answer NO.`;
+}
+
+async function verifyPhoto(env, body) {
+  const spec = VERIFY_SHOTS[body && body.shot];
+  if (!spec) return { status: 400, payload: { error: 'unknown shot' } };
+  const b64 = typeof body.image === 'string'
+    ? body.image.replace(/^data:[^,]*,/, '').replace(/\s/g, '')
+    : '';
+  if (!b64) return { status: 400, payload: { error: 'image (base64) required' } };
+  if (!env.AI || typeof env.AI.run !== 'function') {
+    return { status: 503, payload: { error: 'verify not configured' } };
+  }
+  let bytes;
+  try {
+    const bin = atob(b64);
+    bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  } catch {
+    return { status: 400, payload: { error: 'image is not valid base64' } };
+  }
+  let out;
+  try {
+    out = await env.AI.run(VERIFY_MODEL, {
+      messages: [
+        { role: 'system', content: 'You are a strict photo checker. You answer with exactly YES or NO and nothing else.' },
+        { role: 'user', content: verifyPrompt(spec.subject) }
+      ],
+      image: [...bytes],
+      max_tokens: 8
+    });
+  } catch (e) {
+    return { status: 502, payload: { error: `verify failed: ${String(e && e.message || e).slice(0, 160)}` } };
+  }
+  const text = String((out && (out.response || out.text || out.result)) || (typeof out === 'string' ? out : '')).trim().toUpperCase();
+  if (text.startsWith('YES')) return { status: 200, payload: { ok: true } };
+  return { status: 200, payload: { ok: false, reason: spec.reason } };
+}
+
 
 /* ------------------------------------------------------ shared gallery queue
    Browser collectors do the dealer-page work, but this Worker owns the
@@ -1287,6 +1379,39 @@ export default {
       try {
         const body = await request.json().catch(() => ({}));
         const { status, payload } = await sendLeadTextAck(env, body);
+        return Response.json(payload, { status, headers: cors });
+      } catch (e) {
+        return Response.json({ error: String(e && e.message || e).slice(0, 200) }, { status: 500, headers: cors });
+      }
+    }
+    // /verify-photo is called cross-origin from nwacarguy.com by the
+    // guided trade-photo flow, so it needs CORS like /lead-text. There
+    // is no shared secret — the request carries only a photo the
+    // customer just took in the page and a shot key, and the answer is
+    // a yes/no. The body cap keeps it from becoming a free image pipe.
+    if (request.method === 'OPTIONS' && url.pathname === '/verify-photo') {
+      return new Response(null, {
+        status: 204,
+        headers: {
+          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Allow-Methods': 'POST, OPTIONS',
+          'Access-Control-Allow-Headers': 'content-type',
+          'Access-Control-Max-Age': '86400'
+        }
+      });
+    }
+    if (request.method === 'POST' && url.pathname === '/verify-photo') {
+      const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'content-type' };
+      try {
+        const raw = await request.text();
+        if (raw.length > VERIFY_MAX_BODY) {
+          return Response.json({ error: 'photo too large' }, { status: 413, headers: cors });
+        }
+        let body;
+        try { body = JSON.parse(raw); } catch {
+          return Response.json({ error: 'expected a JSON body' }, { status: 400, headers: cors });
+        }
+        const { status, payload } = await verifyPhoto(env, body);
         return Response.json(payload, { status, headers: cors });
       } catch (e) {
         return Response.json({ error: String(e && e.message || e).slice(0, 200) }, { status: 500, headers: cors });

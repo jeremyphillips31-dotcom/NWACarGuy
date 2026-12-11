@@ -294,11 +294,18 @@ footer.site-footer .legal a:hover { text-decoration: underline; }
 .photo-main h2 { font-size: 22px; margin: 0 0 8px; }
 .photo-main p { line-height: 1.55; color: #3c4656; margin: 0 0 12px; }
 .prep-list { margin: 0 0 18px; padding-left: 20px; line-height: 1.6; color: #3c4656; }
-.outline-stage {
-  background: var(--ink-soft); border-radius: 16px; padding: 18px 12px;
-  display: flex; align-items: center; justify-content: center; margin: 14px 0;
-}
-.outline-stage svg { width: 100%; max-width: 440px; height: auto; display: block; }
+/* Live camera stage: the video fills a 4:3 stage (object-fit: cover)
+   with the shot outline overlaid on top of it. The capture crops the
+   frame to exactly this region, so what the customer lines up inside
+   the dashed frame is what gets sent. There is no file picker. */
+.cam-stage { position: relative; width: 100%; aspect-ratio: 4 / 3; background: var(--ink-soft); border-radius: 16px; overflow: hidden; margin: 14px 0; }
+.cam-stage video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+.cam-overlay { position: absolute; inset: 0; pointer-events: none; }
+.cam-overlay svg { width: 100%; height: 100%; display: block; }
+.cam-stage-error { display: flex; align-items: center; }
+.cam-error { padding: 20px; }
+.cam-error p { color: #dfe5ec; margin: 0 0 14px; line-height: 1.55; }
+.cam-error p strong { color: #fff; }
 .shot-preview { width: 100%; border-radius: 16px; display: block; margin: 14px 0; }
 .check-note { border-radius: 10px; padding: 12px 16px; font-size: 15px; line-height: 1.5; margin: 12px 0; }
 .check-note.bad { background: #fdf0ef; border: 1px solid #f0c6c2; color: #7c211a; }
@@ -307,14 +314,11 @@ footer.site-footer .legal a:hover { text-decoration: underline; }
 .photo-actions { display: flex; flex-direction: column; gap: 10px; margin-top: 16px; }
 .photo-actions .btn-amber, .photo-actions .btn-ghost, .photo-actions .btn-dark { text-align: center; width: 100%; }
 .link-btn { background: none; border: 0; color: var(--muted); text-decoration: underline; cursor: pointer; font-size: 14px; padding: 6px; }
-.file-trigger { position: relative; }
-.file-trigger input[type="file"] { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
 .review-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 14px 0; }
 .review-item { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
 .review-item img { width: 100%; height: 110px; object-fit: cover; display: block; }
 .review-item .r-body { padding: 9px 11px; font-size: 13px; }
 .review-item .r-body b { display: block; font-size: 13.5px; margin-bottom: 2px; }
-.review-item .flag { color: #9a680c; font-weight: 700; }
 .review-item .missing { color: var(--muted); }
 .review-item button { margin-top: 6px; }
 .contact-mini { display: grid; gap: 12px; margin: 14px 0; }
