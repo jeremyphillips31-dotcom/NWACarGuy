@@ -17,6 +17,12 @@
 //            Manual kick: POST /enrich?part=<part> with the same secret.
 //            Enrichment is strictly best-effort — it can never break or
 //            block the base import.
+// Site rebuild: the site's SEO static vehicle pages are generated at
+//            Pages build time from Supabase, so they refresh only when
+//            the site rebuilds. POST /rebuild-site (same secret) fires
+//            the Pages deploy hook in the PAGES_DEPLOY_HOOK_URL secret;
+//            the '15 */6 * * *' cron also fires it when any active
+//            vehicle's updated_at moved within the last 13 hours.
 //
 // Sources (Dealer.com sites, server-rendered SRP pages, 24 vehicles/page):
 //   - springdale-ford.com new+used  -> shared feed: Springdale Ford,
@@ -1347,6 +1353,50 @@ async function renderAnalytics(env, keyParam) {
 </body></html>`;
 }
 
+/* ------------------------------------------------- site rebuild hook
+   The SEO static vehicle pages are generated at Pages build time
+   from Supabase, so they only refresh when the site rebuilds.
+   PAGES_DEPLOY_HOOK_URL (a Worker secret — never in code or logs)
+   triggers a fresh Pages build when POSTed. Callers: POST
+   /rebuild-site (manual) and the scheduled check below. Strictly
+   best-effort — every failure is logged and swallowed. */
+async function triggerPagesRebuild(env) {
+  const hook = (env.PAGES_DEPLOY_HOOK_URL || '').trim();
+  if (!hook) return { configured: false };
+  const res = await fetch(hook, { method: 'POST' });
+  return { configured: true, status: res.status, ok: res.ok };
+}
+
+async function maybeRebuildSite(env) {
+  try {
+    if (!(env.PAGES_DEPLOY_HOOK_URL || '').trim()) {
+      console.log('Rebuild check skipped: PAGES_DEPLOY_HOOK_URL not set');
+      return;
+    }
+    const key = (env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+    const base = (env.SUPABASE_URL || '').trim();
+    const cutoff = new Date(Date.now() - 13 * 3600 * 1000).toISOString();
+    const countRes = await fetch(`${base}/rest/v1/vehicles?is_active=eq.true&updated_at=gte.${cutoff}`, {
+      method: 'HEAD',
+      headers: {
+        apikey: key,
+        Authorization: `Bearer ${key}`,
+        Prefer: 'count=exact'
+      }
+    });
+    if (!countRes.ok) throw new Error(`Supabase rebuild count failed ${countRes.status}`);
+    const freshCount = parseInt((countRes.headers.get('content-range') || '').split('/')[1], 10) || 0;
+    if (freshCount <= 0) {
+      console.log('Rebuild check: no vehicle updates in the last 13h — no rebuild');
+      return;
+    }
+    const r = await triggerPagesRebuild(env);
+    console.log(`Rebuild check: ${freshCount} vehicles updated in the last 13h — deploy hook POST returned ${r.status}`);
+  } catch (e) {
+    console.log('Rebuild check failed (swallowed):', String(e && e.message || e));
+  }
+}
+
 export default {
   async scheduled(event, env, ctx) {
     const part = CRON_PARTS[event.cron];
@@ -1354,6 +1404,13 @@ export default {
       ctx.waitUntil(deactivateStale(env).then(n => console.log('Deactivated stale', n)));
     } else if (part) {
       ctx.waitUntil(runImport(env, PARTS[part], part).then(r => console.log('Import complete', part, JSON.stringify(r))));
+    }
+    // SEO freshness: on the shared-new part's tick, if inventory data
+    // moved recently, queue a Pages rebuild so the static vehicle
+    // pages follow. Runs alongside the import part, never instead of
+    // it, and swallows its own errors.
+    if (event.cron === '15 */6 * * *') {
+      ctx.waitUntil(maybeRebuildSite(env));
     }
   },
   async fetch(request, env) {
@@ -1490,6 +1547,35 @@ export default {
         }
         const result = await supabaseUpsert(env, vehicles.map(v => ({ is_active: true, ...v, store: v.store || storeFor(v) })));
         return Response.json(result, { headers: cors });
+      } catch (e) {
+        return Response.json({ error: String(e && e.message || e).slice(0, 200) }, { status: 500, headers: cors });
+      }
+    }
+    // /rebuild-site fires the Pages deploy hook so the SEO static
+    // vehicle pages regenerate from current Supabase data. Gated by
+    // the same IMPORT_SECRET check as /push, with the same CORS
+    // shape. Until the PAGES_DEPLOY_HOOK_URL secret exists it answers
+    // 503 — configured-ness is the whole point of the endpoint.
+    if (request.method === 'OPTIONS' && url.pathname === '/rebuild-site') {
+      return new Response(null, {
+        status: 204,
+        headers: {
+          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Allow-Methods': 'POST, OPTIONS',
+          'Access-Control-Allow-Headers': 'x-import-secret, content-type',
+          'Access-Control-Max-Age': '86400'
+        }
+      });
+    }
+    if (request.method === 'POST' && url.pathname === '/rebuild-site') {
+      const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'x-import-secret, content-type' };
+      try {
+        if (!authorized(request, env)) return Response.json({ error: 'unauthorized' }, { status: 401, headers: cors });
+        if (!(env.PAGES_DEPLOY_HOOK_URL || '').trim()) {
+          return Response.json({ error: 'deploy hook not configured' }, { status: 503, headers: cors });
+        }
+        const r = await triggerPagesRebuild(env);
+        return Response.json({ triggered: r.ok, pages_status: r.status }, { status: r.ok ? 200 : (r.status || 502), headers: cors });
       } catch (e) {
         return Response.json({ error: String(e && e.message || e).slice(0, 200) }, { status: 500, headers: cors });
       }
