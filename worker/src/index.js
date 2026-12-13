@@ -1229,6 +1229,124 @@ ${unmatchedBlock}
 </body></html>`;
 }
 
+/* ------------------------------------------------------ site analytics
+   Server-rendered private report for Jeremy: anonymous site_events
+   from the last 30 days. Gated by the same INBOX_KEY as /inbox and
+   read with the service role because anon can insert events but can
+   never read them back. */
+function isSiteEventsMissing(error) {
+  const message = String(error && error.message || error || '');
+  return /site_events/i.test(message)
+    && /PGRST205|42P01|does not exist|Could not find the table|not found/i.test(message);
+}
+
+function renderAnalyticsMissing(keyParam) {
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow"><title>Site Analytics — NWA Car Guy</title>
+<style>
+  body { margin: 0; font-family: -apple-system, system-ui, sans-serif; background: #0d0f12; color: #f2f2f2; }
+  header { padding: 16px; background: #14171c; border-bottom: 3px solid #f5a300; }
+  header h1 { margin: 0; font-size: 20px; }
+  header a { color: #f5a300; }
+  main { padding: 16px; max-width: 720px; margin: 0 auto; line-height: 1.55; }
+  code { background: #171a20; border: 1px solid #2a2f38; border-radius: 6px; padding: 2px 6px; }
+</style></head>
+<body>
+<header><h1>Site Analytics</h1></header>
+<main>
+<p>The tracking table has not been created yet.</p>
+<p>Run <code>supabase/migrations/2026-12-12-site-events.sql</code> in the Supabase SQL editor. The site code is already deployed and fails soft until then, so vehicle views and call/text taps will start appearing here once the migration has run.</p>
+<p><a href="/analytics?key=${encodeURIComponent(keyParam)}">Refresh</a></p>
+</main>
+</body></html>`;
+}
+
+async function renderAnalytics(env, keyParam) {
+  const since = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+  const rows = await sbFetch(env, `/rest/v1/site_events?select=created_at,event_type,stock_number,vin,vehicle_title&created_at=gte.${encodeURIComponent(since)}&order=created_at.desc&limit=10000`);
+  const events = Array.isArray(rows) ? rows : [];
+  const totals = { vehicle_view: 0, call_click: 0, text_click: 0 };
+  const byVehicle = new Map();
+  const dayFmt = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit' });
+  const days = new Map();
+  for (let i = 13; i >= 0; i--) {
+    const key = dayFmt.format(new Date(Date.now() - i * 24 * 60 * 60 * 1000));
+    days.set(key, { vehicle_view: 0, call_click: 0, text_click: 0 });
+  }
+  for (const event of events) {
+    const type = event.event_type;
+    if (!(type in totals)) continue;
+    totals[type]++;
+    const day = days.get(dayFmt.format(new Date(event.created_at)));
+    if (day) day[type]++;
+    const vehicleKey = event.stock_number || event.vin || event.vehicle_title;
+    if (!vehicleKey) continue;
+    if (!byVehicle.has(vehicleKey)) {
+      byVehicle.set(vehicleKey, {
+        stock_number: event.stock_number || '',
+        vin: event.vin || '',
+        vehicle_title: event.vehicle_title || '',
+        vehicle_view: 0,
+        call_click: 0,
+        text_click: 0
+      });
+    }
+    byVehicle.get(vehicleKey)[type]++;
+  }
+  const topVehicles = [...byVehicle.values()]
+    .sort((a, b) => b.vehicle_view - a.vehicle_view
+      || (b.call_click + b.text_click) - (a.call_click + a.text_click)
+      || String(a.vehicle_title).localeCompare(String(b.vehicle_title)))
+    .slice(0, 25);
+  const topRows = topVehicles.map(v => `<tr>
+    <td><b>${escHtml(v.vehicle_title || 'Unknown vehicle')}</b><div class="dim">${escHtml([v.stock_number ? `Stock #${v.stock_number}` : '', v.vin || ''].filter(Boolean).join(' · '))}</div></td>
+    <td>${v.vehicle_view}</td><td>${v.call_click}</td><td>${v.text_click}</td>
+  </tr>`).join('');
+  const dayRows = [...days.entries()].map(([day, counts]) => `<li><b>${escHtml(day)}</b> — ${counts.vehicle_view} vehicle views · ${counts.call_click} call clicks · ${counts.text_click} text clicks</li>`).join('');
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow"><title>Site Analytics — NWA Car Guy</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, system-ui, sans-serif; background: #0d0f12; color: #f2f2f2; }
+  header { padding: 16px; background: #14171c; border-bottom: 3px solid #f5a300; position: sticky; top: 0; }
+  header h1 { margin: 0; font-size: 20px; }
+  header .sub { color: #b9bec7; font-size: 13px; margin-top: 4px; }
+  header a { color: #f5a300; }
+  main { padding: 12px; max-width: 820px; margin: 0 auto; }
+  .card { background: #171a20; border: 1px solid #2a2f38; border-radius: 12px; padding: 14px; margin-bottom: 14px; }
+  .totals { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .total b { display: block; font-size: 28px; color: #f5a300; }
+  .total span, .dim { color: #b9bec7; font-size: 12.5px; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { padding: 8px 6px; border-bottom: 1px solid #2a2f38; text-align: left; vertical-align: top; }
+  th { color: #b9bec7; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+  td:not(:first-child), th:not(:first-child) { text-align: right; width: 74px; }
+  ul { line-height: 1.7; padding-left: 20px; }
+  .empty { text-align: center; color: #b9bec7; padding: 28px 0; }
+  @media (max-width: 560px) { .totals { grid-template-columns: 1fr; } }
+</style></head>
+<body>
+<header><h1>Site Analytics</h1><div class="sub">Last 30 days · updated ${escHtml(CT_FMT.format(new Date()))} CT · <a href="/analytics?key=${encodeURIComponent(keyParam)}">Refresh</a></div></header>
+<main>
+  <section class="card totals">
+    <div class="total"><b>${totals.vehicle_view}</b><span>Vehicle views</span></div>
+    <div class="total"><b>${totals.call_click}</b><span>Call clicks</span></div>
+    <div class="total"><b>${totals.text_click}</b><span>Text clicks</span></div>
+  </section>
+  <section class="card">
+    <h2>Top vehicles by views</h2>
+    ${topVehicles.length ? `<table><thead><tr><th>Vehicle</th><th>Views</th><th>Calls</th><th>Texts</th></tr></thead><tbody>${topRows}</tbody></table>` : '<div class="empty">No vehicle activity recorded yet.</div>'}
+  </section>
+  <section class="card">
+    <h2>Last 14 days</h2>
+    <ul>${dayRows}</ul>
+  </section>
+</main>
+</body></html>`;
+}
+
 export default {
   async scheduled(event, env, ctx) {
     const part = CRON_PARTS[event.cron];
@@ -1262,6 +1380,25 @@ export default {
         return new Response(html, { headers: inboxHeaders });
       } catch (e) {
         return new Response(`<!doctype html><meta name="robots" content="noindex"><title>Trade Inbox</title><p style="font-family:system-ui;padding:24px">Inbox hit a snag: ${escHtml(String(e && e.message || e))}</p>`, { status: 500, headers: inboxHeaders });
+      }
+    }
+    // Site Analytics: Jeremy's private view of anonymous vehicle
+    // views and call/text taps. Same INBOX_KEY gate as /inbox. Until
+    // the site_events migration is run, the page explains that step
+    // instead of failing.
+    if (request.method === 'GET' && url.pathname === '/analytics') {
+      const analyticsHeaders = { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow' };
+      if (!env.INBOX_KEY || url.searchParams.get('key') !== env.INBOX_KEY.trim()) {
+        return new Response('<!doctype html><meta name="robots" content="noindex"><title>Site Analytics</title><p style="font-family:system-ui;padding:24px">This page needs its private link. If you are Jeremy, open the bookmarked analytics link (it carries the key).</p>', { status: 401, headers: analyticsHeaders });
+      }
+      try {
+        const html = await renderAnalytics(env, url.searchParams.get('key'));
+        return new Response(html, { headers: analyticsHeaders });
+      } catch (e) {
+        if (isSiteEventsMissing(e)) {
+          return new Response(renderAnalyticsMissing(url.searchParams.get('key')), { headers: analyticsHeaders });
+        }
+        return new Response(`<!doctype html><meta name="robots" content="noindex"><title>Site Analytics</title><p style="font-family:system-ui;padding:24px">Analytics hit a snag: ${escHtml(String(e && e.message || e))}</p>`, { status: 500, headers: analyticsHeaders });
       }
     }
     if (request.method === 'GET' && url.pathname === '/debug-srp') {

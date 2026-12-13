@@ -126,6 +126,61 @@
   var SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImlpcWF2a3prZnNoZWxsaW13cG1qIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODI0MzMwMzAsImV4cCI6MjA5ODAwOTAzMH0.Lc_FVGo_6f6rmVC7P4wK8k05IlT76JtPHnoCUZ5qHjs';
   var PHONE = '479-409-7545';
 
+  function analyticsSessionId() {
+    try {
+      var sid = sessionStorage.getItem('nwa-sid');
+      if (!sid) {
+        sid = (window.crypto && crypto.randomUUID)
+          ? crypto.randomUUID()
+          : Date.now() + '-' + Math.random().toString(36).slice(2) + '-' + Math.random().toString(36).slice(2);
+        sessionStorage.setItem('nwa-sid', sid);
+      }
+      return sid;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function trackEvent(eventType) {
+    try {
+      fetch(SUPABASE_URL + '/rest/v1/site_events', {
+        method: 'POST',
+        headers: {
+          'apikey': SUPABASE_ANON_KEY,
+          'Authorization': 'Bearer ' + SUPABASE_ANON_KEY,
+          'Content-Type': 'application/json',
+          'Prefer': 'return=minimal'
+        },
+        body: JSON.stringify({
+          event_type: eventType,
+          stock_number: null,
+          vin: null,
+          vehicle_title: null,
+          page: 'trade',
+          referrer: document.referrer || null,
+          session_id: analyticsSessionId()
+        }),
+        keepalive: true
+      }).catch(function () {});
+    } catch (e) {
+      // Tracking is best-effort only.
+    }
+  }
+
+  document.addEventListener('click', function (event) {
+    try {
+      var target = event.target;
+      var anchor = target && target.closest
+        ? target.closest('a[href^="tel:"], a[href^="sms:"]')
+        : null;
+      if (!anchor) return;
+      var href = anchor.getAttribute('href') || '';
+      trackEvent(href.indexOf('tel:') === 0 ? 'call_click' : 'text_click');
+    } catch (e) {
+      // A tracking failure must never interfere with the tap itself.
+    }
+  });
+
   document.getElementById('trade-form').addEventListener('submit', function (event) {
     event.preventDefault();
     var form = event.target;
@@ -178,5 +233,6 @@
     });
   });
 </script>
+<script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "b06a139a90974ce2b433fe19fbd961f8"}'></script>
 </body>
 </html>

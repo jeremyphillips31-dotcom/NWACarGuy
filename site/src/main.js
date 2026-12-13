@@ -13,6 +13,70 @@ const PHONE_DIGITS = '4794097545';
 const smsHref = `sms:${PHONE_DIGITS}`;
 const telHref = `tel:${PHONE_DIGITS}`;
 
+/* --------------------------------------------------- site analytics
+   Anonymous usage counts only: vehicle detail views and call/text
+   taps. The browser-session id is random, lives only in
+   sessionStorage, and is never tied to a name or contact detail.
+   Every insert is fire-and-forget and fails soft — including before
+   the site_events migration has been run — so tracking can never
+   block a page render or delay a tel:/sms: tap. */
+let lastVehicleViewKey = null;
+
+function analyticsSessionId() {
+  try {
+    let sid = sessionStorage.getItem('nwa-sid');
+    if (!sid) {
+      sid = (window.crypto && crypto.randomUUID)
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
+      sessionStorage.setItem('nwa-sid', sid);
+    }
+    return sid;
+  } catch {
+    return null;
+  }
+}
+
+function trackEvent(eventType, vehicle = {}) {
+  try {
+    const vehicleTitle = vehicle.vehicle_title
+      || (vehicle.year || vehicle.make || vehicle.model || vehicle.trim
+        ? decodeEntities(`${vehicle.year || ''} ${vehicle.make || ''} ${vehicle.model || ''} ${vehicle.trim || ''}`.trim())
+        : null);
+    const payload = {
+      event_type: eventType,
+      stock_number: vehicle.stock_number || null,
+      vin: vehicle.vin || null,
+      vehicle_title: vehicleTitle || null,
+      page: location.hash || '#/',
+      referrer: document.referrer || null,
+      session_id: analyticsSessionId()
+    };
+    Promise.resolve(supabase.from('site_events').insert(payload)).catch(() => {});
+  } catch {
+    // Tracking is best-effort only.
+  }
+}
+
+document.addEventListener('click', event => {
+  try {
+    const target = event.target;
+    const anchor = target && target.closest
+      ? target.closest('a[href^="tel:"], a[href^="sms:"]')
+      : null;
+    if (!anchor) return;
+    const href = anchor.getAttribute('href') || '';
+    const holder = anchor.closest('[data-stock], [data-vin], [data-title]');
+    trackEvent(href.startsWith('tel:') ? 'call_click' : 'text_click', {
+      stock_number: holder && holder.dataset ? holder.dataset.stock || null : null,
+      vin: holder && holder.dataset ? holder.dataset.vin || null : null,
+      vehicle_title: holder && holder.dataset ? holder.dataset.title || null : null
+    });
+  } catch {
+    // A tracking failure must never interfere with the tap itself.
+  }
+});
+
 // HERO PHOTO — placeholder. Jeremy will supply a real photo of himself;
 // swap this one URL when it arrives.
 const HERO_PHOTO = 'https://pictures.dealer.com/s/springdalefordfd/1506/9ff5307603e93fb3023048f1f7039d39x.jpg';
@@ -328,7 +392,7 @@ function vehicleCardHTML(v) {
         <div class="meta">${metaBits}</div>
         <div class="price">${priceLabel(v)}</div>
         <p class="guarantee">${guarantee(v)}</p>
-        <a class="text-btn" href="${smsHref}?body=${smsBody}">Text Jeremy about this ${cardNoun(v)}</a>
+        <a class="text-btn" href="${smsHref}?body=${smsBody}" data-stock="${esc(v.stock_number || '')}" data-vin="${esc(v.vin || '')}" data-title="${esc(title)}">Text Jeremy about this ${cardNoun(v)}</a>
         ${href ? `<a class="details-link" href="${href}">See photos &amp; details</a>` : ''}
       </div>
     </article>`;
@@ -925,6 +989,11 @@ function paintVehiclePage() {
     return;
   }
   const title = decodeEntities(`${v.year || ''} ${v.make || ''} ${v.model || ''} ${v.trim || ''}`.trim());
+  const viewKey = `${v.stock_number || ''}|${v.vin || ''}`;
+  if (lastVehicleViewKey !== viewKey) {
+    lastVehicleViewKey = viewKey;
+    trackEvent('vehicle_view', v);
+  }
   const photos = vehiclePhotos(v);
   const metaBits = [
     (v.condition || '').toUpperCase(),
@@ -951,8 +1020,8 @@ function paintVehiclePage() {
         <div class="price big">${priceLabel(v)}</div>
         <p class="guarantee">${guarantee(v)}</p>
         <div class="detail-ctas">
-          <a class="btn-amber" href="${smsHref}?body=${smsBody}">Text Jeremy about this vehicle</a>
-          <a class="btn-dark" href="${telHref}">Call ${PHONE}</a>
+          <a class="btn-amber" href="${smsHref}?body=${smsBody}" data-stock="${esc(v.stock_number || '')}" data-vin="${esc(v.vin || '')}" data-title="${esc(title)}">Text Jeremy about this vehicle</a>
+          <a class="btn-dark" href="${telHref}" data-stock="${esc(v.stock_number || '')}" data-vin="${esc(v.vin || '')}" data-title="${esc(title)}">Call ${PHONE}</a>
         </div>
         ${rows.length ? `<div class="spec-grid">${rows.map(([label, val]) => `<div class="spec"><b>${esc(label)}</b><span>${esc(val)}</span></div>`).join('')}</div>` : ''}
       </div>
@@ -1932,6 +2001,7 @@ function route() {
   camError = false;
   photoState = null;
   vehKey = null;
+  lastVehicleViewKey = null;
   const [path, qs] = h.split('?');
   const params = new URLSearchParams(qs || '');
   if (path.startsWith('#/vehicle/')) {
