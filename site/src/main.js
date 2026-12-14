@@ -715,7 +715,6 @@ function renderHome() {
   <div class="strip">
     <div class="benefit"><b>Straight answers, in writing</b><span>The price on the site is the price — and the numbers go in writing before you ever come in. If a vehicle isn't right for you, I'll tell you that too.</span></div>
     <div class="benefit"><b>Free powertrain warranty</b><span>Eligible new vehicles include a 10-year / 120,000-mile powertrain warranty at no charge. Used coverage runs by age and mileage — I'll show you exactly what's included on yours, in writing.</span></div>
-    <div class="benefit"><b>Truck tips, free</b><span>I post one thing your truck does that you don't know, every week. That's the whole sales pitch.</span></div>
   </div>
 
   ${BUCKETS.map(b => `
@@ -746,15 +745,6 @@ function renderHome() {
     <a class="btn-dark reviews-all" href="#/reviews">Read all ${reviewsData.jeremyReviewCount} reviews</a>
   </section>
 
-  <section class="tips">
-    <h2>The same guy from the videos</h2>
-    <p class="lede">One thing your truck does that you don't know — posted every week. This is how I work, before we ever talk price.</p>
-    <div class="tips-grid">
-      <div class="tip-card"><div class="stat">55K views</div><h3>Lost your door code?</h3><p>New Fords don't come with the factory code card anymore. Your truck will show you the code itself — here's how.</p></div>
-      <div class="tip-card"><div class="stat">59K views</div><h3>Your key fob rolls the windows down</h3><p>Hold one button on the fob and every window drops — most owners have owned their truck for years and never knew.</p></div>
-      <div class="tip-card"><div class="stat">2 min fix</div><h3>Frozen screen? Reboot SYNC</h3><p>When the touchscreen locks up, hold Power and Seek Right for ten seconds. No dealer visit, nothing gets deleted.</p></div>
-    </div>
-  </section>
   ${footerHTML()}`;
 
   const qInput = document.querySelector('#q-home');
