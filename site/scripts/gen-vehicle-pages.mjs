@@ -523,7 +523,13 @@ const BLOG_PATHS = [
   '/blog/negative-equity/',
   '/blog/interest-rate-markup/',
   '/blog/84-month-loan/',
-  '/blog/payment-quote/'
+  '/blog/payment-quote/',
+  '/blog/qa/',
+  '/blog/qa/what-will-my-payment-be/',
+  '/blog/qa/do-dealers-mark-up-interest-rates/',
+  '/blog/qa/real-trade-in-value/',
+  '/blog/qa/upside-down-car-loan-options/',
+  '/blog/qa/is-an-84-month-loan-a-good-idea/'
 ];
 
 function sitemapXML(vehicleEntries) {
