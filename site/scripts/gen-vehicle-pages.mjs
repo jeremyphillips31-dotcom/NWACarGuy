@@ -18,7 +18,9 @@
    routes are invisible to search engines.
 
    It also writes dist/sitemap.xml (homepage, /trade, /privacy,
-   /terms, and every generated vehicle URL).
+   /terms, the blog index + posts under /blog/, and every generated
+   vehicle URL). Blog pages are static files in public/blog/ — when
+   a post is added or removed, update BLOG_PATHS below to match.
 
    FAIL SOFT BY DESIGN: if the Supabase fetch fails or returns no
    vehicles, it logs loudly, writes NO vehicle pages, still writes
@@ -271,6 +273,7 @@ function headerHTML() {
       <nav class="header-nav">
         <a href="/#/inventory">Inventory</a>
         <a href="/#/reviews">Reviews</a>
+        <a href="/blog/">Blog</a>
         <a href="/trade">What's my trade worth?</a>
         <a href="sms:${PHONE_DIGITS}">Text Jeremy</a>
       </nav>
@@ -284,7 +287,7 @@ function footerHTML() {
   <footer class="site-footer">
     <div class="big">One guy. Every truck. No runaround.</div>
     <div>Jeremy Phillips &bull; Springdale, Arkansas &bull; Call / Text ${PHONE}</div>
-    <div class="legal"><a href="https://nwacarguy.com/privacy">Privacy Policy</a> &middot; <a href="https://nwacarguy.com/terms">Terms &amp; Conditions</a></div>
+    <div class="legal"><a href="/blog/">Blog</a> &middot; <a href="https://nwacarguy.com/privacy">Privacy Policy</a> &middot; <a href="https://nwacarguy.com/terms">Terms &amp; Conditions</a></div>
     <p class="fine">Pricing, availability, equipment, and mileage should be verified before purchase. Inventory is shared across Lewis Automotive Group stores. This site is operated by Jeremy Phillips as an inventory and lead tool.</p>
   </footer>`;
 }
@@ -512,6 +515,17 @@ ${JSON.stringify(jsonld, null, 2)}
 }
 
 /* ------------------------------------------------------------ sitemap */
+/* Blog URLs (static files in public/blog/, added 2026-12-15). Always
+   in the sitemap — including the fallback one — because the files
+   ship with every build regardless of the vehicle fetch. */
+const BLOG_PATHS = [
+  '/blog/',
+  '/blog/negative-equity/',
+  '/blog/interest-rate-markup/',
+  '/blog/84-month-loan/',
+  '/blog/payment-quote/'
+];
+
 function sitemapXML(vehicleEntries) {
   const lines = [
     '<?xml version="1.0" encoding="UTF-8"?>',
@@ -523,6 +537,9 @@ function sitemapXML(vehicleEntries) {
     '  </url>'
   ];
   for (const p of ['/trade', '/privacy', '/terms']) {
+    lines.push('  <url>', `    <loc>${ORIGIN}${p}</loc>`, '  </url>');
+  }
+  for (const p of BLOG_PATHS) {
     lines.push('  <url>', `    <loc>${ORIGIN}${p}</loc>`, '  </url>');
   }
   for (const { loc, lastmod } of vehicleEntries) {
@@ -558,7 +575,7 @@ async function main() {
 
   if (!vehicles) {
     await fs.writeFile(path.join(DIST, 'sitemap.xml'), sitemapXML([]));
-    console.error('[gen-vehicle-pages] Fallback sitemap written (homepage + trade/privacy/terms). NO vehicle pages generated.');
+    console.error('[gen-vehicle-pages] Fallback sitemap written (homepage + trade/privacy/terms + blog). NO vehicle pages generated.');
     return;
   }
 
@@ -610,7 +627,7 @@ async function main() {
   console.log(`[gen-vehicle-pages] Key check: ${vinKeyed} vehicles keyed by VIN last-8 (no stock number); ${keyMismatches} stock/VIN-last-8 mismatches.`);
 
   await fs.writeFile(path.join(DIST, 'sitemap.xml'), sitemapXML(entries));
-  console.log(`[gen-vehicle-pages] Wrote ${written} vehicle pages and a sitemap with ${entries.length + 4} URLs.`);
+  console.log(`[gen-vehicle-pages] Wrote ${written} vehicle pages and a sitemap with ${entries.length + 4 + BLOG_PATHS.length} URLs.`);
 }
 
 main().catch(e => {

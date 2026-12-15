@@ -204,6 +204,7 @@ function headerHTML() {
       <nav class="header-nav">
         <a href="#/inventory">Inventory</a>
         <a href="#/reviews">Reviews</a>
+        <a href="/blog/">Blog</a>
         <a href="#/trade">What's my trade worth?</a>
         <a href="${smsHref}">Text Jeremy</a>
       </nav>
@@ -217,7 +218,7 @@ function footerHTML() {
   <footer class="site-footer">
     <div class="big">One guy. Every truck. No runaround.</div>
     <div>Jeremy Phillips &bull; Springdale, Arkansas &bull; Call / Text ${PHONE}</div>
-    <div class="legal"><a href="https://nwacarguy.com/privacy">Privacy Policy</a> &middot; <a href="https://nwacarguy.com/terms">Terms &amp; Conditions</a></div>
+    <div class="legal"><a href="/blog/">Blog</a> &middot; <a href="https://nwacarguy.com/privacy">Privacy Policy</a> &middot; <a href="https://nwacarguy.com/terms">Terms &amp; Conditions</a></div>
     <p class="fine">Pricing, availability, equipment, and mileage should be verified before purchase. Inventory is shared across Lewis Automotive Group stores. This site is operated by Jeremy Phillips as an inventory and lead tool.</p>
   </footer>`;
 }
