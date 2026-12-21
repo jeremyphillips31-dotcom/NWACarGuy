@@ -22,6 +22,12 @@
    vehicle URL). Blog pages are static files in public/blog/ — when
    a post is added or removed, update BLOG_PATHS below to match.
 
+   It also writes one section index page per bucket at the bucket
+   root (dist/<bucket>/index.html → /ford/, /cdjr/, /used/) listing
+   that bucket's vehicles with cards linking to their own pages —
+   see SECTION_DEFS below. The three section URLs are in the sitemap
+   alongside BLOG_PATHS.
+
    FAIL SOFT BY DESIGN: if the Supabase fetch fails or returns no
    vehicles, it logs loudly, writes NO vehicle pages, still writes
    the fallback sitemap (the four static URLs), and exits 0 — a data
@@ -514,6 +520,191 @@ ${JSON.stringify(jsonld, null, 2)}
 `;
 }
 
+/* ------------------------------------------------- section indexes */
+/* Section index pages (added 2026-12-20): one listing page per
+   bucket at the bucket root — /ford/, /cdjr/, /used/ — generated in
+   the same run as the vehicle pages from the same fetch, so the
+   6-hourly rebuild keeps them in sync with inventory. Each card
+   mirrors the vehicle pages' "similar vehicles" card markup and
+   links to the vehicle's own static page. NOTE: these pages carry
+   NO dealer name or street address — nwacarguy is Jeremy's personal
+   brand; contact is phone + the site itself only. (The vehicle
+   pages' SELLER_JSONLD block is deliberately NOT reused here.) */
+const SECTION_DEFS = [
+  {
+    bucket: 'newford',
+    path: '/ford/',
+    heading: 'New Ford',
+    title: 'New Ford Vehicles for Sale in Northwest Arkansas | NWA Car Guy',
+    description: 'New Ford trucks and SUVs for sale in Northwest Arkansas — F-150, Super Duty, Bronco, Explorer and more, with the real online price on every vehicle. Call or text Jeremy at 479-409-7545.',
+    intro: 'Every new Ford on the ground at the Lewis stores I sell from, with the real online price on every card. Tap a vehicle for photos, specs and details — or call or text me and I\'ll have it pulled up and ready.'
+  },
+  {
+    bucket: 'newcdjr',
+    path: '/cdjr/',
+    heading: 'New Chrysler, Dodge, Jeep & Ram',
+    title: 'New Ram, Jeep, Dodge & Chrysler Vehicles for Sale in Northwest Arkansas | NWA Car Guy',
+    description: 'New Ram trucks, Jeeps, Dodges and Chryslers for sale in Northwest Arkansas, with the real online price on every vehicle. Call or text Jeremy at 479-409-7545.',
+    intro: 'Every new Ram, Jeep, Dodge and Chrysler on the ground at the Lewis stores I sell from, with the real online price on every card. Tap a vehicle for photos, specs and details — or call or text me and I\'ll have it pulled up and ready.'
+  },
+  {
+    bucket: 'used',
+    path: '/used/',
+    heading: 'Used Vehicles',
+    title: 'Used Cars, Trucks & SUVs for Sale in Northwest Arkansas | NWA Car Guy',
+    description: 'Used cars, trucks and SUVs for sale in Northwest Arkansas, with the real online price and mileage on every vehicle. Call or text Jeremy at 479-409-7545.',
+    intro: 'Every used car, truck and SUV on the ground at the Lewis stores I sell from, with the real online price and the mileage on every card. Tap a vehicle for photos, specs and details — or call or text me and I\'ll have it pulled up and ready.'
+  }
+];
+
+/* Click tracking for section pages: same site_events shape as the
+   vehicle pages, but no vehicle_view (nothing to view yet) and null
+   vehicle fields — call/text taps record the section path only. */
+function sectionTrackingScript(pagePath, supabaseUrl, anonKey) {
+  return `<script>
+  (function () {
+    var SUPABASE_URL = ${JSON.stringify(supabaseUrl)};
+    var SUPABASE_ANON_KEY = ${JSON.stringify(anonKey)};
+    var PAGE = ${JSON.stringify(pagePath)};
+    function analyticsSessionId() {
+      try {
+        var sid = sessionStorage.getItem('nwa-sid');
+        if (!sid) {
+          sid = (window.crypto && crypto.randomUUID)
+            ? crypto.randomUUID()
+            : Date.now() + '-' + Math.random().toString(36).slice(2) + '-' + Math.random().toString(36).slice(2);
+          sessionStorage.setItem('nwa-sid', sid);
+        }
+        return sid;
+      } catch (e) { return null; }
+    }
+    function trackEvent(eventType) {
+      try {
+        fetch(SUPABASE_URL + '/rest/v1/site_events', {
+          method: 'POST',
+          headers: {
+            'apikey': SUPABASE_ANON_KEY,
+            'Authorization': 'Bearer ' + SUPABASE_ANON_KEY,
+            'Content-Type': 'application/json',
+            'Prefer': 'return=minimal'
+          },
+          body: JSON.stringify({
+            event_type: eventType,
+            stock_number: null,
+            vin: null,
+            vehicle_title: null,
+            page: PAGE,
+            referrer: document.referrer || null,
+            session_id: analyticsSessionId()
+          }),
+          keepalive: true
+        }).catch(function () {});
+      } catch (e) { /* Tracking is best-effort only. */ }
+    }
+    document.addEventListener('click', function (event) {
+      try {
+        var target = event.target;
+        var anchor = target && target.closest
+          ? target.closest('a[href^="tel:"], a[href^="sms:"]')
+          : null;
+        if (!anchor) return;
+        var href = anchor.getAttribute('href') || '';
+        trackEvent(href.indexOf('tel:') === 0 ? 'call_click' : 'text_click');
+      } catch (e) { /* A tracking failure must never interfere with the tap itself. */ }
+    });
+  })();
+  </script>`;
+}
+
+function sectionCard(v) {
+  const title = vehicleTitle(v);
+  const photos = usablePhotos(v);
+  const href = staticPath(v);
+  const meta = [
+    (v.condition || '').toUpperCase(),
+    v.mileage ? milesFmt(v.mileage) : '',
+    v.stock_number ? `Stock #${v.stock_number}` : ''
+  ].filter(Boolean).join(' &bull; ');
+  return `
+    <article class="card">
+      <a class="card-photo" href="${href}">${photos.length ? `<img src="${esc(photos[0])}" alt="${esc(title)}" loading="lazy" />` : photoFallbackHTML('card-fallback')}</a>
+      <div class="body">
+        <h3><a class="card-title" href="${href}">${esc(title)}</a></h3>
+        <div class="meta">${meta}</div>
+        <div class="price">${priceLabel(v)}</div>
+        <p class="guarantee">${guarantee(v)}</p>
+        <a class="details-link" href="${href}">See photos &amp; details</a>
+      </div>
+    </article>`;
+}
+
+function renderSectionPage(def, list, cssHref, supabaseUrl, anonKey) {
+  const canonical = `${ORIGIN}${def.path}`;
+  const cards = list.length
+    ? list.map(sectionCard).join('')
+    : '<p class="empty">Nothing on the ground in this section right now — call or text me and I\'ll tell you what\'s coming in.</p>';
+  const jsonld = {
+    '@context': 'https://schema.org',
+    '@type': 'ItemList',
+    name: def.heading,
+    url: canonical,
+    numberOfItems: list.length,
+    itemListElement: list.map((v, i) => ({
+      '@type': 'ListItem',
+      position: i + 1,
+      url: `${ORIGIN}${staticPath(v)}`,
+      name: vehicleTitle(v)
+    }))
+  };
+  const otherSections = SECTION_DEFS
+    .filter(d => d.bucket !== def.bucket)
+    .map(d => `<a href="${d.path}">${esc(d.heading)}</a>`)
+    .join(' &middot; ');
+  return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>${esc(def.title)}</title>
+    <meta name="description" content="${esc(def.description)}" />
+    <link rel="canonical" href="${canonical}" />
+    <meta property="og:title" content="${esc(def.title)}" />
+    <meta property="og:description" content="${esc(def.description)}" />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="${canonical}" />
+    <script type="application/ld+json">
+${JSON.stringify(jsonld, null, 2)}
+    </script>
+    <link rel="icon" type="image/svg+xml" href="/logo.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Barlow:ital,wght@0,600;0,700;0,800;1,800&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="${cssHref}" />
+    <style>
+      .section-intro { max-width: 1080px; margin: 10px auto 0; padding: 0 20px; color: var(--muted); font-size: 15.5px; line-height: 1.55; }
+      .section-cross { max-width: 1080px; margin: 14px auto 0; padding: 0 20px; font-size: 14.5px; color: var(--muted); }
+      .section-cross a { color: var(--gold); font-weight: 700; text-decoration: none; }
+      .section-cross a:hover { color: var(--gold-dark); text-decoration: underline; }
+    </style>
+  </head>
+  <body>
+  ${headerHTML()}
+  <main>
+    <h2 class="section">${esc(def.heading)}</h2>
+    <p class="count-line">${list.length} vehicle${list.length === 1 ? '' : 's'} on the ground</p>
+    <p class="section-intro">${esc(def.intro)}</p>
+    <section class="grid">${cards}
+    </section>
+    <p class="section-cross">More to browse: ${otherSections} &middot; <a href="/#/inventory?bucket=${def.bucket}">Search the full live inventory</a> &middot; <a href="/trade">What\'s my trade worth?</a></p>
+  </main>
+  ${footerHTML()}
+  ${sectionTrackingScript(def.path, supabaseUrl, anonKey)}
+  <script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "${BEACON_TOKEN}"}'></script>
+  </body>
+</html>
+`;
+}
+
 /* ------------------------------------------------------------ sitemap */
 /* Blog URLs (static files in public/blog/, added 2026-12-15). Always
    in the sitemap — including the fallback one — because the files
@@ -547,6 +738,11 @@ function sitemapXML(vehicleEntries) {
   }
   for (const p of BLOG_PATHS) {
     lines.push('  <url>', `    <loc>${ORIGIN}${p}</loc>`, '  </url>');
+  }
+  /* Section index pages (/ford/, /cdjr/, /used/) — generated in the
+     same run as the vehicle pages, listed the same way as BLOG_PATHS. */
+  for (const def of SECTION_DEFS) {
+    lines.push('  <url>', `    <loc>${ORIGIN}${def.path}</loc>`, '  </url>');
   }
   for (const { loc, lastmod } of vehicleEntries) {
     lines.push('  <url>', `    <loc>${loc}</loc>`);
@@ -632,8 +828,21 @@ async function main() {
   if (keyMismatches) console.error(`[gen-vehicle-pages] NOTE: ${keyMismatches} vehicles have a stock_number that does NOT equal the VIN's last 8 (stock number used as the key).`);
   console.log(`[gen-vehicle-pages] Key check: ${vinKeyed} vehicles keyed by VIN last-8 (no stock number); ${keyMismatches} stock/VIN-last-8 mismatches.`);
 
+  // Section index pages — one per bucket at the bucket root
+  // (dist/<prefix>/index.html → /ford/, /cdjr/, /used/). Only
+  // vehicles that got their own page are listed, so every card link
+  // resolves. Written after the per-bucket rm above, in this run.
+  const keyed = vehicles.filter(v => vehicleKey(v));
+  for (const def of SECTION_DEFS) {
+    const list = keyed.filter(v => bucketOf(v) === def.bucket);
+    const dir = path.join(DIST, BUCKET_PREFIX[def.bucket]);
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(dir, 'index.html'), renderSectionPage(def, list, cssHref, supabaseUrl, anonKey));
+    console.log(`[gen-vehicle-pages] Section ${def.path}: ${list.length} vehicles listed.`);
+  }
+
   await fs.writeFile(path.join(DIST, 'sitemap.xml'), sitemapXML(entries));
-  console.log(`[gen-vehicle-pages] Wrote ${written} vehicle pages and a sitemap with ${entries.length + 4 + BLOG_PATHS.length} URLs.`);
+  console.log(`[gen-vehicle-pages] Wrote ${written} vehicle pages and a sitemap with ${entries.length + 4 + BLOG_PATHS.length + SECTION_DEFS.length} URLs.`);
 }
 
 main().catch(e => {
