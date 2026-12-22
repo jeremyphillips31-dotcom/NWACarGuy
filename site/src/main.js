@@ -1372,7 +1372,7 @@ async function analyzePhoto(blob) {
   lvar /= lcount;
 
   const issues = [];
-  if (Math.max(W, H) < 1000) issues.push({ code: 'low-resolution', text: 'That photo came through at low resolution. Move a little closer and retake it.' });
+  if (Math.max(W, H) < 640) issues.push({ code: 'low-resolution', text: 'That photo came through at low resolution. Move a little closer and retake it.' });
   if (mean < 35) issues.push({ code: 'too-dark', text: 'That photo is too dark to appraise. Move the vehicle into better light and retake it.' });
   else if (mean > 228 || clippedFrac > 0.4) issues.push({ code: 'washed-out', text: 'That photo is washed out. Shade the vehicle, turn off the flash, and retake it.' });
   if (lvar < 30) issues.push({ code: 'blurry', text: 'That photo looks blurry. Hold the phone steady, give the camera a second to focus, and retake it.' });
@@ -1467,7 +1467,8 @@ function captureFrameBlob(video) {
    strict yes/no: is this actually the VIN sticker / the odometer /
    the front of the vehicle? The photo is accepted ONLY on a yes.
    Any failure — wrong content, endpoint down, network error — fails
-   closed with a retake. There is no "use it anyway". */
+   closed with a retake. After 2 failed attempts on the same shot the
+   customer can send the photo anyway; it lands in the lead flagged. */
 const VERIFY_URL = 'https://nwa-inventory-importer.jeremyphillips31.workers.dev/verify-photo';
 
 function blobToBase64(blob) {
@@ -1668,12 +1669,15 @@ function renderPhotoCapture() {
       <p>Checking that photo...</p>
       <img class="shot-preview" src="${pending.analysis.thumbUrl}" alt="Your ${esc(shot.label)} photo" />`;
   } else if (pending.verdict === 'fail') {
+    const failAttempts = s.results[shot.key]?.attempts || 0;
+    const canUseAnyway = failAttempts >= 2 && !!pending.analysis.blob;
     body = `
       <h2>${esc(shot.label)}</h2>
       <img class="shot-preview" src="${pending.analysis.thumbUrl}" alt="Your ${esc(shot.label)} photo" />
       <div class="check-note bad">${pending.analysis.issues.map(i => esc(i.text)).join('<br>')}</div>
       <div class="photo-actions">
         <button class="btn-amber" id="shot-retake" type="button">Retake photo</button>
+        ${canUseAnyway ? '<button class="btn-ghost" id="shot-use-anyway" type="button">Use it anyway</button>' : ''}
         ${shot.required ? '' : '<button class="link-btn" id="shot-skip" type="button">Skip this shot</button>'}
       </div>`;
   } else {
@@ -1699,6 +1703,13 @@ function renderPhotoCapture() {
   }
   const retake = document.querySelector('#shot-retake');
   if (retake) retake.addEventListener('click', () => { s.pending = null; renderPhotoApp(); });
+  const useAnyway = document.querySelector('#shot-use-anyway');
+  if (useAnyway) useAnyway.addEventListener('click', () => {
+    const a = s.pending.analysis;
+    s.results[shot.key] = { status: 'ok', blob: a.blob, thumbUrl: a.thumbUrl, issues: a.issues || [], width: a.width, height: a.height, attempts: s.results[shot.key]?.attempts || 0, flagged: true };
+    s.pending = null;
+    advanceShot();
+  });
   const skip = document.querySelector('#shot-skip');
   if (skip) skip.addEventListener('click', () => {
     s.results[shot.key] = { status: 'skipped', attempts: s.results[shot.key]?.attempts || 0 };
@@ -1924,12 +1935,13 @@ async function submitPhotos() {
     }
     captured++;
     const path = `${folder}/${shot.key}.jpg`;
+    const flagNote = r.flagged ? ` — FLAGGED: customer sent this photo anyway after it failed the photo check (${(r.issues || []).map(i => i.code).join(', ') || 'check failed'})` : '';
     const { error } = await supabase.storage.from('trade-photos').upload(path, r.blob, { contentType: 'image/jpeg', upsert: true });
     if (!error) {
       uploaded++;
-      lines.push(`${shot.label}: uploaded to trade-photos/${path}`);
+      lines.push(`${shot.label}: uploaded to trade-photos/${path}${flagNote}`);
     } else {
-      lines.push(`${shot.label}: captured ${r.width}x${r.height} — UPLOAD FAILED: ${error.message}`);
+      lines.push(`${shot.label}: captured ${r.width}x${r.height} — UPLOAD FAILED: ${error.message}${flagNote}`);
     }
   }
   const uploadNote = captured > 0 && uploaded < captured
