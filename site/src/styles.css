@@ -307,6 +307,7 @@ footer.site-footer .legal a:hover { text-decoration: underline; }
 .cam-stage video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
 .cam-overlay { position: absolute; inset: 0; pointer-events: none; }
 .cam-overlay svg { width: 100%; height: 100%; display: block; }
+.cam-overlay img { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 .cam-stage-error { display: flex; align-items: center; }
 .cam-error { padding: 20px; }
 .cam-error p { color: #dfe5ec; margin: 0 0 14px; line-height: 1.55; }
@@ -316,6 +317,21 @@ footer.site-footer .legal a:hover { text-decoration: underline; }
 .check-note.bad { background: #fdf0ef; border: 1px solid #f0c6c2; color: #7c211a; }
 .check-note.good { background: #eef7ee; border: 1px solid #c4e2c4; color: #20512a; }
 .check-note.warn { background: #fff8e8; border: 1px solid #eed9a4; color: #6d5410; }
+/* "Checking that photo" state: the captured photo stays on screen
+   with a spinner panel under it, so the wait reads as work happening,
+   not a broken blank page. */
+.photo-checking { display: flex; align-items: center; gap: 14px; background: #eef3fa; border: 1px solid #c8d7ee; color: #274268; border-radius: 10px; padding: 14px 16px; margin: 12px 0; }
+.photo-checking strong { display: block; font-size: 15.5px; margin-bottom: 2px; }
+.photo-checking span { font-size: 14px; line-height: 1.45; }
+.checking-spinner { flex: none; width: 26px; height: 26px; border-radius: 50%; border: 3px solid #c8d7ee; border-top-color: #274268; animation: checking-spin 0.8s linear infinite; }
+@keyframes checking-spin { to { transform: rotate(360deg); } }
+/* One-tap body-style fallback, shown only when the vehicle text
+   doesn't say whether it's a truck, SUV, or car. */
+.bodystyle-grid { display: grid; gap: 12px; margin: 16px 0; }
+.bodystyle-btn { display: block; width: 100%; text-align: left; background: #fff; border: 1.5px solid var(--line); border-radius: 14px; padding: 16px 18px; cursor: pointer; font: inherit; }
+.bodystyle-btn strong { display: block; font-size: 17px; color: var(--ink); margin-bottom: 2px; }
+.bodystyle-btn span { font-size: 14px; color: var(--muted); }
+.bodystyle-btn:active { border-color: var(--amber, #f5a300); }
 .photo-actions { display: flex; flex-direction: column; gap: 10px; margin-top: 16px; }
 .photo-actions .btn-amber, .photo-actions .btn-ghost, .photo-actions .btn-dark { text-align: center; width: 100%; }
 .link-btn { background: none; border: 0; color: var(--muted); text-decoration: underline; cursor: pointer; font-size: 14px; padding: 6px; }
