@@ -61,17 +61,27 @@ function trackEvent(eventType, vehicle = {}) {
 document.addEventListener('click', event => {
   try {
     const target = event.target;
-    const anchor = target && target.closest
-      ? target.closest('a[href^="tel:"], a[href^="sms:"]')
-      : null;
+    if (!target || !target.closest) return;
+    const vehicleOf = el => {
+      const holder = el.closest('[data-stock], [data-vin], [data-title]');
+      return {
+        stock_number: holder && holder.dataset ? holder.dataset.stock || null : null,
+        vin: holder && holder.dataset ? holder.dataset.vin || null : null,
+        vehicle_title: holder && holder.dataset ? holder.dataset.title || null : null
+      };
+    };
+    // Anchors carrying data-track-event fire that event type instead of
+    // the tel:/sms: defaults (the window-sticker link fires
+    // sticker_view) — mirrors the static vehicle pages' tracker.
+    const tagged = target.closest('a[data-track-event]');
+    if (tagged) {
+      trackEvent(tagged.getAttribute('data-track-event'), vehicleOf(tagged));
+      return;
+    }
+    const anchor = target.closest('a[href^="tel:"], a[href^="sms:"]');
     if (!anchor) return;
     const href = anchor.getAttribute('href') || '';
-    const holder = anchor.closest('[data-stock], [data-vin], [data-title]');
-    trackEvent(href.startsWith('tel:') ? 'call_click' : 'text_click', {
-      stock_number: holder && holder.dataset ? holder.dataset.stock || null : null,
-      vin: holder && holder.dataset ? holder.dataset.vin || null : null,
-      vehicle_title: holder && holder.dataset ? holder.dataset.title || null : null
-    });
+    trackEvent(href.startsWith('tel:') ? 'call_click' : 'text_click', vehicleOf(anchor));
   } catch {
     // A tracking failure must never interfere with the tap itself.
   }
@@ -310,6 +320,22 @@ function bucketOf(v) {
 
 function bucketLabel(id) {
   return (BUCKETS.find(b => b.id === id) || BUCKETS[0]).label;
+}
+
+/* Window sticker (Monroney) PDF on the manufacturer's own sticker
+   service, keyed by VIN — NEW vehicles only. Mirrors stickerUrl() in
+   site/scripts/gen-vehicle-pages.mjs (the static vehicle pages):
+   Ford serves every Ford VIN from FordDirect; Chrysler/Dodge/Jeep/
+   Ram from Chrysler's hostd service. A new unit of any other make
+   gets no button (no verified endpoint). */
+function stickerUrl(v) {
+  if ((v.condition || '').toLowerCase() !== 'new') return null;
+  const vin = String(v.vin || '').trim();
+  if (!vin) return null;
+  const make = (v.make || '').trim().toLowerCase();
+  if (make === 'ford') return `https://www.windowsticker.forddirect.com/windowsticker.pdf?vin=${encodeURIComponent(vin)}`;
+  if (CDJR_MAKES.includes(make)) return `https://www.chrysler.com/hostd/windowsticker/getWindowStickerPdf.do?vin=${encodeURIComponent(vin)}`;
+  return null;
 }
 
 function bucketShort(id) {
@@ -1010,7 +1036,11 @@ function paintVehiclePage() {
     v.stock_number ? `Stock #${v.stock_number}` : '',
     v.store || ''
   ].filter(Boolean).join(' &bull; ');
-  const smsBody = encodeURIComponent(`Hi Jeremy, can you send me details on the ${title}${v.stock_number ? `, stock ${v.stock_number}` : ''}?`);
+  const stockTag = `stock ${v.stock_number || (v.vin ? String(v.vin).slice(-8) : '')}`;
+  const smsBody = encodeURIComponent(`Hi Jeremy, I'm looking at the ${title} (${stockTag}) on nwacarguy.com`);
+  const availBody = encodeURIComponent(`Hi Jeremy, is the ${title} (${stockTag}) still available?`);
+  const walkBody = encodeURIComponent(`Hi Jeremy, could you shoot a quick walkaround video of the ${title} (${stockTag}) and text it to me?`);
+  const sticker = stickerUrl(v);
   const rows = specRows(v);
   const feats = featureList(v);
   const similar = similarVehicles(v);
@@ -1028,9 +1058,13 @@ function paintVehiclePage() {
         <div class="meta">${metaBits}</div>
         <div class="price big">${priceLabel(v)}</div>
         <p class="guarantee">${guarantee(v)}</p>
-        <div class="detail-ctas">
-          <a class="btn-amber" href="${smsHref}?body=${smsBody}" data-stock="${esc(v.stock_number || '')}" data-vin="${esc(v.vin || '')}" data-title="${esc(title)}">Text Jeremy about this vehicle</a>
-          <a class="btn-dark" href="${telHref}" data-stock="${esc(v.stock_number || '')}" data-vin="${esc(v.vin || '')}" data-title="${esc(title)}">Call ${PHONE}</a>
+        <div class="detail-ctas intent-row">
+          <a class="btn-amber" href="${smsHref}?body=${availBody}" data-stock="${esc(v.stock_number || '')}" data-vin="${esc(v.vin || '')}" data-title="${esc(title)}">Check Availability</a>
+          <a class="btn-dark" href="${smsHref}?body=${walkBody}" data-stock="${esc(v.stock_number || '')}" data-vin="${esc(v.vin || '')}" data-title="${esc(title)}">Request a Walkaround Video</a>
+          <a class="btn-dark" href="#/trade">Value My Trade</a>
+          ${sticker ? `<a class="btn-dark" href="${sticker}" target="_blank" rel="noopener" data-track-event="sticker_view" data-stock="${esc(v.stock_number || '')}" data-vin="${esc(v.vin || '')}" data-title="${esc(title)}">View window sticker</a>` : ''}
+          <a class="btn-dark" href="${smsHref}?body=${smsBody}" data-stock="${esc(v.stock_number || '')}" data-vin="${esc(v.vin || '')}" data-title="${esc(title)}">Text Jeremy about this vehicle</a>
+          <a class="btn-ghost" href="${telHref}" data-stock="${esc(v.stock_number || '')}" data-vin="${esc(v.vin || '')}" data-title="${esc(title)}">Call ${PHONE}</a>
         </div>
         ${rows.length ? `<div class="spec-grid">${rows.map(([label, val]) => `<div class="spec"><b>${esc(label)}</b><span>${esc(val)}</span></div>`).join('')}</div>` : ''}
       </div>
