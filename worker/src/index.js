@@ -867,6 +867,76 @@ async function sendLeadTextAck(env, body) {
   return { status: 200, payload: { sent: true, sid: data.sid || null } };
 }
 
+/* -------------------------------------------------- owner lead alert
+   POST /lead-alert: the site calls this right after a guided
+   trade-photo submission completes (lead inserted + photos
+   uploaded), and Jeremy gets a text on his own direct number —
+   before this, a submitted trade sat in the Inbox until he happened
+   to open it. This is Jeremy alerting himself, not a customer text,
+   so there is no consent gate; the anti-abuse gate is the lead
+   itself: the caller must name the id of a lead that (a) exists,
+   (b) has source = 'trade-photos', and (c) was created in the last
+   10 minutes. The text is built from that verified lead row, not
+   from the request body. Scoped to the photo flow on purpose —
+   other lead types already reach Jeremy other ways. */
+const JEREMY_ALERT_TO = '+14794097545';
+
+async function sendTwilioText(env, to, text) {
+  const sid = (env.TWILIO_ACCOUNT_SID || '').trim();
+  const token = (env.TWILIO_AUTH_TOKEN || '').trim();
+  if (!sid || !token) return { status: 503, payload: { error: 'twilio not configured' } };
+  const form = new URLSearchParams({ To: to, Body: text });
+  const messagingServiceSid = (env.TWILIO_MESSAGING_SERVICE_SID || '').trim();
+  if (messagingServiceSid) form.set('MessagingServiceSid', messagingServiceSid);
+  else form.set('From', (env.TWILIO_FROM_NUMBER || '').trim() || '+14792654770');
+  let res, data;
+  try {
+    res = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Basic ${btoa(`${sid}:${token}`)}`,
+        'Content-Type': 'application/x-www-form-urlencoded'
+      },
+      body: form.toString()
+    });
+    data = await res.json().catch(() => ({}));
+  } catch (e) {
+    return { status: 502, payload: { error: `Twilio request failed: ${String(e && e.message || e).slice(0, 160)}` } };
+  }
+  if (!res.ok) {
+    return { status: 502, payload: { error: String((data && data.message) || `Twilio error ${res.status}`).slice(0, 200) } };
+  }
+  return { status: 200, payload: { sent: true, sid: data.sid || null } };
+}
+
+async function sendLeadAlert(env, body) {
+  const leadId = String((body && body.lead_id) || '');
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(leadId)) {
+    return { status: 400, payload: { error: 'lead_id (uuid) required' } };
+  }
+  let rows;
+  try {
+    rows = await sbFetch(env, `/rest/v1/leads?select=id,source,created_at,name,message&id=eq.${encodeURIComponent(leadId)}&limit=1`);
+  } catch (e) {
+    return { status: 502, payload: { error: `lead check failed: ${String(e && e.message || e).slice(0, 160)}` } };
+  }
+  const lead = Array.isArray(rows) && rows.length ? rows[0] : null;
+  if (!lead || lead.source !== 'trade-photos') {
+    return { status: 403, payload: { error: 'no matching trade-photo lead' } };
+  }
+  if (Date.now() - Date.parse(lead.created_at) > 10 * 60 * 1000) {
+    return { status: 403, payload: { error: 'lead is not fresh' } };
+  }
+  const message = String(lead.message || '');
+  const vehicleMatch = message.match(/^Trade photos for (.+?)\.\s+Submitted/);
+  const vehicle = vehicleMatch ? vehicleMatch[1] : '';
+  const photoCount = (message.match(/uploaded to trade-photos\//g) || []).length;
+  const text = `New trade lead from the photo tool: ${lead.name || '(no name)'}${vehicle ? ` — ${vehicle}` : ''}. ${photoCount} photo${photoCount === 1 ? '' : 's'} in the Trade Inbox.`;
+  const sent = await sendTwilioText(env, JEREMY_ALERT_TO, text);
+  if (sent.status !== 200) return sent;
+  return { status: 200, payload: { sent: true, sid: sent.payload.sid } };
+}
+
 /* ------------------------------------------------- photo verification
    POST /verify-photo: the guided trade-photo flow on nwacarguy.com
    sends each captured photo here ({ shot, image: base64 JPEG }) after
@@ -1119,6 +1189,11 @@ async function renderInbox(env, keyParam) {
   for (const lead of leads) {
     const photos = [];
     const seen = new Set();
+    // Photos were downloaded & deleted from the Inbox: the paths in
+    // the message no longer exist in the bucket, so resolving them
+    // would mint signed URLs for missing objects (broken images).
+    // The card renders the deleted state instead.
+    if (/\[Photos deleted from the Inbox/.test(String(lead.message || ''))) { perLead.push(photos); continue; }
     const addPhoto = (p, label, flagged) => { if (!seen.has(p)) { seen.add(p); photos.push({ path: p, label, flagged }); claimed.add(p); } };
     for (const line of String(lead.message || '').split('\n')) {
       const m = line.match(/^(.+?):\s+uploaded to trade-photos\/(\S+?\.(?:jpe?g|png))(?:\s+—\s+FLAGGED\s*\(([^)]*)\))?/i);
@@ -1171,8 +1246,11 @@ async function renderInbox(env, keyParam) {
     const phoneDigits = (lead.phone || '').replace(/[^0-9]/g, '');
     const telHref = phoneDigits ? `tel:+1${phoneDigits}` : null;
     const smsHref = phoneDigits ? `sms:+1${phoneDigits}` : null;
-    const photoBlock = photos.length
-      ? `<div class="photos"><div class="pcount">${photos.length} photo${photos.length === 1 ? '' : 's'} — tap to view full size</div><div class="grid">${photos.map(p => thumb(p.path, p.label, p.flagged)).join('')}</div></div>`
+    const photosDeleted = /\[Photos deleted from the Inbox/.test(String(lead.message || ''));
+    const photoBlock = photosDeleted
+      ? `<div class="nophotos">Photos downloaded &amp; deleted from storage — the note in the message above says when. The lead itself is the record now.</div>`
+      : photos.length
+      ? `<div class="photos"><div class="pcount">${photos.length} photo${photos.length === 1 ? '' : 's'} — tap to view full size</div><div class="grid">${photos.map(p => thumb(p.path, p.label, p.flagged)).join('')}</div><div class="pactions"><a class="cbtn" href="/inbox/photos.zip?key=${encodeURIComponent(keyParam)}&amp;lead=${encodeURIComponent(lead.id)}">Download all photos (.zip)</a><button class="cbtn danger" type="button" data-del-photos="${escHtml(lead.id)}">Delete photos</button></div></div>`
       : `<div class="nophotos">No photos yet</div>`;
     return `<section class="card">
       <div class="chead"><h2>${escHtml(lead.name || '(no name)')}</h2><span class="badge">${escHtml(SOURCE_LABELS[lead.source] || lead.source || 'lead')}</span></div>
@@ -1222,6 +1300,10 @@ async function renderInbox(env, keyParam) {
   .tlabel { position: absolute; left: 0; right: 0; bottom: 0; font-size: 10.5px; color: #fff; background: rgba(0,0,0,.62); padding: 3px 5px; }
   .tflag { position: absolute; top: 0; left: 0; right: 0; font-size: 10.5px; font-weight: 700; color: #141414; background: #ffcf4d; padding: 3px 5px; }
   .nophotos { border: 1px dashed #39404d; border-radius: 8px; padding: 10px; text-align: center; color: #b9bec7; font-size: 13.5px; }
+  .pactions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  button.cbtn { font: inherit; cursor: pointer; }
+  .cbtn.danger { background: #2a1a1a; border-color: #7a2e2e; color: #ffb4b4; }
+  .cbtn.danger:disabled { opacity: .55; cursor: default; }
   .dim { color: #b9bec7; font-size: 13px; }
   .orphan h2 { font-size: 16px; margin: 0 0 6px; }
   .empty { text-align: center; color: #b9bec7; padding: 40px 0; }
@@ -1232,7 +1314,195 @@ async function renderInbox(env, keyParam) {
 ${leads.length ? cards : '<div class="empty">No trade leads yet.</div>'}
 ${unmatchedBlock}
 </main>
+<script>
+document.querySelectorAll('[data-del-photos]').forEach(function (btn) {
+  btn.addEventListener('click', async function () {
+    if (!confirm('Delete this lead\\'s photos from storage? The lead stays — only the photos go. This cannot be undone.')) return;
+    btn.disabled = true;
+    btn.textContent = 'Deleting...';
+    try {
+      var r = await fetch('/inbox/delete-photos?key=' + ${JSON.stringify(keyParam)}, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ lead: btn.getAttribute('data-del-photos') })
+      });
+      var d = await r.json().catch(function () { return {}; });
+      if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+      location.reload();
+    } catch (e) {
+      btn.disabled = false;
+      btn.textContent = 'Delete photos';
+      alert('Delete failed: ' + e.message);
+    }
+  });
+});
+</script>
 </body></html>`;
+}
+
+/* ------------------------------------------- inbox photo download/delete
+   Two per-lead actions on the Trade Inbox (routes below, gated by
+   the same INBOX_KEY as /inbox):
+   - GET  /inbox/photos.zip?key=..&lead=<id>  — one zip of that
+     lead's stored photos, built here in the Worker (store-only zip,
+     JPEGs are already compressed). Also notes the download on the
+     lead's message, once.
+   - POST /inbox/delete-photos?key=..  { lead: <id> } — removes that
+     lead's photo objects from the bucket with the service role and
+     notes the deletion on the lead's message. renderInbox keys off
+     that note ("[Photos deleted from the Inbox") and shows a
+     downloaded-&-deleted state instead of resolving photo paths
+     that no longer exist. The lead record itself is never touched
+     beyond the appended note. */
+const CRC_TABLE = (() => {
+  const table = new Int32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+    table[n] = c;
+  }
+  return table;
+})();
+function crc32(bytes) {
+  let c = 0xFFFFFFFF;
+  for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
+  return (c ^ 0xFFFFFFFF) >>> 0;
+}
+function buildZip(entries) {
+  const enc = new TextEncoder();
+  const chunks = [];
+  const central = [];
+  let offset = 0;
+  const now = new Date();
+  const dosTime = ((now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1)) & 0xFFFF;
+  const dosDate = ((((now.getFullYear() - 1980) & 0x7F) << 9) | ((now.getMonth() + 1) << 5) | now.getDate()) & 0xFFFF;
+  for (const e of entries) {
+    const nameBytes = enc.encode(e.name);
+    const crc = crc32(e.data);
+    const local = new DataView(new ArrayBuffer(30));
+    local.setUint32(0, 0x04034B50, true);
+    local.setUint16(4, 20, true);
+    local.setUint16(6, 0x0800, true); // UTF-8 filename flag
+    local.setUint16(8, 0, true);      // method 0 = store
+    local.setUint16(10, dosTime, true);
+    local.setUint16(12, dosDate, true);
+    local.setUint32(14, crc, true);
+    local.setUint32(18, e.data.length, true);
+    local.setUint32(22, e.data.length, true);
+    local.setUint16(26, nameBytes.length, true);
+    local.setUint16(28, 0, true);
+    chunks.push(new Uint8Array(local.buffer), nameBytes, e.data);
+    const cen = new DataView(new ArrayBuffer(46));
+    cen.setUint32(0, 0x02014B50, true);
+    cen.setUint16(4, 20, true);
+    cen.setUint16(6, 20, true);
+    cen.setUint16(8, 0x0800, true);
+    cen.setUint16(10, 0, true);
+    cen.setUint16(12, dosTime, true);
+    cen.setUint16(14, dosDate, true);
+    cen.setUint32(16, crc, true);
+    cen.setUint32(20, e.data.length, true);
+    cen.setUint32(24, e.data.length, true);
+    cen.setUint16(28, nameBytes.length, true);
+    cen.setUint32(42, offset, true);
+    central.push(new Uint8Array(cen.buffer), nameBytes);
+    offset += 30 + nameBytes.length + e.data.length;
+  }
+  const centralSize = central.reduce((n, c) => n + c.length, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054B50, true);
+  end.setUint16(8, entries.length, true);
+  end.setUint16(10, entries.length, true);
+  end.setUint32(12, centralSize, true);
+  end.setUint32(16, offset, true);
+  chunks.push(...central, new Uint8Array(end.buffer));
+  const total = chunks.reduce((n, c) => n + c.length, 0);
+  const out = new Uint8Array(total);
+  let pos = 0;
+  for (const c of chunks) { out.set(c, pos); pos += c.length; }
+  return out;
+}
+
+// Same linkage rules as renderInbox (message paths, folder named the
+// lead id, legacy epoch-phone folder), resolved for one lead.
+async function resolveLeadPhotos(env, lead) {
+  const photos = [];
+  const seen = new Set();
+  const addPhoto = (p, label) => { if (!seen.has(p)) { seen.add(p); photos.push({ path: p, label: label || shotLabel(p.split('/').pop()) }); } };
+  for (const line of String(lead.message || '').split('\n')) {
+    const m = line.match(/^(.+?):\s+uploaded to trade-photos\/(\S+?\.(?:jpe?g|png))/i);
+    if (m) addPhoto(m[2], m[1].trim());
+  }
+  const root = await listBucketDir(env, '');
+  const folders = root.filter(i => !i.metadata).map(i => i.name);
+  const candidates = [];
+  if (folders.includes(lead.id)) candidates.push(lead.id);
+  const digits = (lead.phone || '').replace(/[^0-9]/g, '');
+  const createdMs = Date.parse(lead.created_at);
+  for (const f of folders) {
+    const lm = f.match(/^(\d{13})-(\d+)$/);
+    if (lm && digits && lm[2] === digits && Math.abs(Number(lm[1]) - createdMs) <= 15 * 60 * 1000) candidates.push(f);
+  }
+  for (const folder of candidates) {
+    const items = await listBucketDir(env, folder);
+    for (const i of items) {
+      if (i.metadata && /\.(jpe?g|png)$/i.test(i.name)) addPhoto(`${folder}/${i.name}`, null);
+    }
+  }
+  return photos;
+}
+
+async function fetchLeadById(env, leadId) {
+  if (!leadId) return null;
+  const rows = await sbFetch(env, `/rest/v1/leads?select=*&id=eq.${encodeURIComponent(leadId)}&limit=1`);
+  return Array.isArray(rows) && rows.length ? rows[0] : null;
+}
+
+async function appendLeadNote(env, lead, note) {
+  const message = `${String(lead.message || '')}\n${note}`;
+  await sbFetch(env, `/rest/v1/leads?id=eq.${encodeURIComponent(lead.id)}`, {
+    method: 'PATCH', headers: { Prefer: 'return=representation' },
+    body: JSON.stringify({ message })
+  });
+}
+
+async function downloadLeadPhotos(env, leadId) {
+  const lead = await fetchLeadById(env, leadId);
+  if (!lead) return { status: 404, payload: { error: 'lead not found' } };
+  const photos = await resolveLeadPhotos(env, lead);
+  if (!photos.length) return { status: 404, payload: { error: 'no photos stored for this lead' } };
+  const key = (env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  const base = (env.SUPABASE_URL || '').trim();
+  const entries = [];
+  for (const p of photos) {
+    const res = await fetch(`${base}/storage/v1/object/trade-photos/${p.path.split('/').map(encodeURIComponent).join('/')}`, {
+      headers: { apikey: key, Authorization: `Bearer ${key}` }
+    });
+    if (!res.ok) continue;
+    entries.push({ name: p.path.split('/').pop(), data: new Uint8Array(await res.arrayBuffer()) });
+  }
+  if (!entries.length) return { status: 502, payload: { error: 'photos could not be read from storage' } };
+  if (!/\[Photos downloaded from the Inbox/.test(String(lead.message || ''))) {
+    await appendLeadNote(env, lead, `[Photos downloaded from the Inbox — ${CT_FMT.format(new Date())} CT]`).catch(() => {});
+  }
+  const nameSlug = String(lead.name || 'trade').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'trade';
+  return { status: 200, zip: buildZip(entries), filename: `trade-photos-${nameSlug}.zip`, count: entries.length };
+}
+
+async function deleteLeadPhotos(env, leadId) {
+  const lead = await fetchLeadById(env, leadId);
+  if (!lead) return { status: 404, payload: { error: 'lead not found' } };
+  const photos = await resolveLeadPhotos(env, lead);
+  if (photos.length) {
+    await sbFetch(env, '/storage/v1/object/trade-photos', {
+      method: 'DELETE',
+      body: JSON.stringify({ prefixes: photos.map(p => p.path) })
+    });
+  }
+  if (!/\[Photos deleted from the Inbox/.test(String(lead.message || ''))) {
+    await appendLeadNote(env, lead, `[Photos deleted from the Inbox — ${CT_FMT.format(new Date())} CT]`);
+  }
+  return { status: 200, payload: { deleted: photos.length } };
 }
 
 /* ------------------------------------------------------ site analytics
@@ -1638,6 +1908,68 @@ export default {
         return Response.json(payload, { status, headers: cors });
       } catch (e) {
         return Response.json({ error: String(e && e.message || e).slice(0, 200) }, { status: 500, headers: cors });
+      }
+    }
+    // /lead-alert is called cross-origin from nwacarguy.com right
+    // after a guided trade-photo submission, so it needs CORS like
+    // /lead-text. There is no shared secret and no consent gate (the
+    // text goes to Jeremy himself) — the gate is inside
+    // sendLeadAlert: the named lead must be a fresh trade-photos
+    // lead in Supabase, and the text is built from that row.
+    if (request.method === 'OPTIONS' && url.pathname === '/lead-alert') {
+      return new Response(null, {
+        status: 204,
+        headers: {
+          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Allow-Methods': 'POST, OPTIONS',
+          'Access-Control-Allow-Headers': 'content-type',
+          'Access-Control-Max-Age': '86400'
+        }
+      });
+    }
+    if (request.method === 'POST' && url.pathname === '/lead-alert') {
+      const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'content-type' };
+      try {
+        const body = await request.json().catch(() => ({}));
+        const { status, payload } = await sendLeadAlert(env, body);
+        return Response.json(payload, { status, headers: cors });
+      } catch (e) {
+        return Response.json({ error: String(e && e.message || e).slice(0, 200) }, { status: 500, headers: cors });
+      }
+    }
+    // Inbox photo actions: same INBOX_KEY gate as /inbox (key in the
+    // query string, exactly like the bookmarked Inbox link). The zip
+    // is a GET so it can be a plain link on the Inbox page; the
+    // delete is a POST from the page's confirm-guarded button.
+    if (request.method === 'GET' && url.pathname === '/inbox/photos.zip') {
+      if (!env.INBOX_KEY || url.searchParams.get('key') !== env.INBOX_KEY.trim()) {
+        return new Response('unauthorized', { status: 401 });
+      }
+      try {
+        const r = await downloadLeadPhotos(env, url.searchParams.get('lead') || '');
+        if (!r.zip) return Response.json(r.payload, { status: r.status });
+        return new Response(r.zip, {
+          headers: {
+            'Content-Type': 'application/zip',
+            'Content-Disposition': `attachment; filename="${r.filename}"`,
+            'Cache-Control': 'no-store',
+            'X-Robots-Tag': 'noindex, nofollow'
+          }
+        });
+      } catch (e) {
+        return Response.json({ error: String(e && e.message || e).slice(0, 200) }, { status: 500 });
+      }
+    }
+    if (request.method === 'POST' && url.pathname === '/inbox/delete-photos') {
+      if (!env.INBOX_KEY || url.searchParams.get('key') !== env.INBOX_KEY.trim()) {
+        return Response.json({ error: 'unauthorized' }, { status: 401 });
+      }
+      try {
+        const body = await request.json().catch(() => ({}));
+        const { status, payload } = await deleteLeadPhotos(env, String(body.lead || ''));
+        return Response.json(payload, { status });
+      } catch (e) {
+        return Response.json({ error: String(e && e.message || e).slice(0, 200) }, { status: 500 });
       }
     }
     return new Response('not found', { status: 404 });

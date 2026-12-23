@@ -1093,6 +1093,22 @@ function notifyLeadText(payload) {
   } catch { /* fire-and-forget */ }
 }
 
+// Fire-and-forget: ask the Worker to text JEREMY that a trade-photo
+// submission just landed (the customer ack above never told him a
+// lead existed — he only found them by opening the Trade Inbox).
+// The Worker re-checks the lead by id against Supabase before
+// sending, and any failure here is silent like notifyLeadText.
+const LEAD_ALERT_URL = 'https://nwa-inventory-importer.jeremyphillips31.workers.dev/lead-alert';
+function notifyLeadAlert(payload) {
+  try {
+    fetch(LEAD_ALERT_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }).catch(() => {});
+  } catch { /* fire-and-forget */ }
+}
+
 function renderTrade() {
   const promise = timingPromise();
   app.innerHTML = `
@@ -1771,16 +1787,14 @@ async function analyzePhoto(blob) {
   else if (mean > 228 || clippedFrac > 0.4) issues.push({ code: 'washed-out', text: 'That photo is washed out. Shade the vehicle, turn off the flash, and retake it.' });
   if (lvar < 30) issues.push({ code: 'blurry', text: 'That photo looks blurry. Hold the phone steady, give the camera a second to focus, and retake it.' });
 
-  // Compressed copy for upload: max dimension 1600, JPEG 0.82.
-  const scale = Math.min(1, 1600 / Math.max(W, H));
-  const bw = Math.round(W * scale);
-  const bh = Math.round(H * scale);
-  const bc = document.createElement('canvas');
-  bc.width = bw; bc.height = bh;
-  bc.getContext('2d').drawImage(img, 0, 0, bw, bh);
-  const outBlob = await new Promise(res => bc.toBlob(res, 'image/jpeg', 0.82));
+  // The stored copy IS the capture: no downscale, no second encode.
+  // Jeremy appraises from these photos, so what uploads is the frame
+  // exactly as captureFrameBlob produced it (native stream size,
+  // JPEG 0.92). The /verify-photo content check gets its own smaller
+  // throwaway copy (see verifyCopyBlob) — that check is a yes/no,
+  // not the record.
   URL.revokeObjectURL(url);
-  return { issues, blob: outBlob, width: W, height: H, thumbUrl: URL.createObjectURL(outBlob) };
+  return { issues, blob, width: W, height: H, thumbUrl: URL.createObjectURL(blob) };
 }
 
 /* ------------------------------------------------------- live camera
@@ -1885,6 +1899,27 @@ function blobToBase64(blob) {
   });
 }
 
+// The content check only needs to recognize the subject, and the
+// Worker caps its request body — so it gets a throwaway copy at the
+// size it has always received (max 1600px, JPEG 0.82), while the
+// photo that is stored and uploaded stays the untouched capture.
+// Any failure here falls back to the capture itself.
+async function verifyCopyBlob(blob) {
+  try {
+    const { img, url } = await loadImageFromBlob(blob);
+    const scale = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
+    if (scale >= 1) { URL.revokeObjectURL(url); return blob; }
+    const c = document.createElement('canvas');
+    c.width = Math.round(img.naturalWidth * scale);
+    c.height = Math.round(img.naturalHeight * scale);
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    URL.revokeObjectURL(url);
+    return (await new Promise(res => c.toBlob(res, 'image/jpeg', 0.82))) || blob;
+  } catch {
+    return blob;
+  }
+}
+
 async function verifyShotContent(shotKey, blob) {
   const image = await blobToBase64(blob);
   const res = await fetch(VERIFY_URL, {
@@ -1902,7 +1937,7 @@ async function checkCapturedPhoto(shotKey, blob) {
   const analysis = await analyzePhoto(blob);
   if (analysis.issues.length) return { verdict: 'fail', analysis };
   try {
-    const v = await verifyShotContent(shotKey, analysis.blob);
+    const v = await verifyShotContent(shotKey, await verifyCopyBlob(analysis.blob));
     if (v && v.ok) return { verdict: 'pass', analysis };
     return {
       verdict: 'fail',
@@ -2424,6 +2459,10 @@ async function submitPhotos() {
   if (s.consent && s.contact.phone) {
     notifyLeadText({ name: s.contact.name || null, phone: s.contact.phone, vehicle: s.contact.vehicle || '', source: 'trade-photos' });
   }
+  // Alert Jeremy himself — not consent-gated (it is not a customer
+  // text) and scoped to this photo flow only. Carries the lead id so
+  // the Worker can verify the lead really just landed.
+  notifyLeadAlert({ lead_id: leadId, name: s.contact.name || null, phone: s.contact.phone || null, vehicle: s.contact.vehicle || '', photos: uploaded });
   s.submitResult = { captured, uploaded };
   s.screen = 'done';
   renderPhotoApp();
