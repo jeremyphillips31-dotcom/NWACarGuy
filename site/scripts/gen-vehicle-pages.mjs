@@ -384,7 +384,10 @@ function renderVehiclePage(v, all, cssHref, supabaseUrl, anonKey) {
     v.stock_number ? `Stock #${v.stock_number}` : '',
     v.store || ''
   ].filter(Boolean).join(' &bull; ');
-  const smsBody = encodeURIComponent(`Hi Jeremy, can you send me details on the ${title}${v.stock_number ? `, stock ${v.stock_number}` : ''}?`);
+  const stockTag = `stock ${v.stock_number || key}`;
+  const smsBody = encodeURIComponent(`Hi Jeremy, I'm looking at the ${title} (${stockTag}) on nwacarguy.com`);
+  const availBody = encodeURIComponent(`Hi Jeremy, is the ${title} (${stockTag}) still available?`);
+  const walkBody = encodeURIComponent(`Hi Jeremy, could you shoot a quick walkaround video of the ${title} (${stockTag}) and text it to me?`);
   const pageTitle = `${title} for sale in Northwest Arkansas — ${priceLabel(v)} | NWA Car Guy`;
   const descBits = [
     `${title} for sale${v.store ? ` at ${decodeEntities(v.store)}` : ''}`,
@@ -414,6 +417,8 @@ function renderVehiclePage(v, all, cssHref, supabaseUrl, anonKey) {
     ...(v.make ? { brand: { '@type': 'Brand', name: decodeEntities(v.make) } } : {}),
     ...(v.model ? { model: decodeEntities(v.model) } : {}),
     ...(v.year ? { vehicleModelDate: String(v.year) } : {}),
+    ...(v.stock_number ? { sku: decodeEntities(v.stock_number) } : {}),
+    ...((v.body_style || derivedBodyLabel(v)) ? { bodyType: decodeEntities(v.body_style || derivedBodyLabel(v)) } : {}),
     ...(v.vin ? { vehicleIdentificationNumber: v.vin } : {}),
     ...(v.mileage != null && v.mileage !== '' ? { mileageFromOdometer: { '@type': 'QuantitativeValue', value: Number(v.mileage), unitCode: 'SMI' } } : {}),
     ...(v.exterior_color ? { color: decodeEntities(v.exterior_color) } : {}),
@@ -478,6 +483,21 @@ ${JSON.stringify(jsonld, null, 2)}
       .thumbs-static img { width: 120px; height: 86px; object-fit: cover; border-radius: 9px; display: block; background: var(--bg-soft); }
       .static-note { margin-top: 18px; font-size: 14.5px; color: var(--muted); }
       .static-note a { color: var(--gold); font-weight: 700; }
+      .intent-row .btn-ghost { text-decoration: none; }
+      /* Sticky mobile action bar (UX preview, 2026-12-22): fixed to the
+         bottom of the screen on phones only — desktop keeps the header
+         call button and the intent row, so the bar is display:none
+         above 860px. Both buttons are plain sms: links, so the page's
+         existing delegated click tracker records them as text_click
+         with this vehicle's fields, same as every other CTA. */
+      .sticky-cta { display: none; }
+      @media (max-width: 860px) {
+        .sticky-cta { display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 60; gap: 10px; padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); background: rgba(20, 22, 26, .97); box-shadow: 0 -2px 14px rgba(0, 0, 0, .25); }
+        .sticky-btn { flex: 1; text-align: center; padding: 13px 8px; border-radius: 999px; font-weight: 700; font-size: 15px; text-decoration: none; }
+        .sticky-text { background: var(--gold); color: #fff; }
+        .sticky-avail { background: #fff; color: var(--ink); }
+        body { padding-bottom: 78px; }
+      }
     </style>
   </head>
   <body>
@@ -493,9 +513,11 @@ ${JSON.stringify(jsonld, null, 2)}
         <div class="meta">${metaBits}</div>
         <div class="price big">${priceLabel(v)}</div>
         <p class="guarantee">${guarantee(v)}</p>
-        <div class="detail-ctas">
-          <a class="btn-amber" href="sms:${PHONE_DIGITS}?body=${smsBody}">Text Jeremy about this vehicle</a>
-          <a class="btn-dark" href="tel:${PHONE_DIGITS}">Call ${PHONE}</a>
+        <div class="detail-ctas intent-row">
+          <a class="btn-amber" href="sms:${PHONE_DIGITS}?body=${availBody}">Check Availability</a>
+          <a class="btn-dark" href="sms:${PHONE_DIGITS}?body=${walkBody}">Request a Walkaround Video</a>
+          <a class="btn-dark" href="/trade">Value My Trade</a>
+          <a class="btn-ghost" href="tel:${PHONE_DIGITS}">Call ${PHONE}</a>
         </div>
         ${rows.length ? `<div class="spec-grid">${rows.map(([label, val]) => `<div class="spec"><b>${esc(label)}</b><span>${esc(val)}</span></div>`).join('')}</div>` : ''}
         <p class="static-note">Shopping on the live site? <a href="/#/vehicle/${encodeURIComponent(appKey(v) || key)}">Open this vehicle in the full NWA Car Guy inventory</a> — or <a href="/#/inventory">browse everything on the ground</a>.</p>
@@ -513,6 +535,10 @@ ${JSON.stringify(jsonld, null, 2)}
     <section class="grid">${similarCards}</section>` : ''}
   </div>
   ${footerHTML()}
+  <div class="sticky-cta">
+    <a class="sticky-btn sticky-text" href="sms:${PHONE_DIGITS}?body=${smsBody}">Text Jeremy</a>
+    <a class="sticky-btn sticky-avail" href="sms:${PHONE_DIGITS}?body=${availBody}">Check Availability</a>
+  </div>
   ${trackingScript(v, pagePath, supabaseUrl, anonKey)}
   <script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "${BEACON_TOKEN}"}'></script>
   </body>
