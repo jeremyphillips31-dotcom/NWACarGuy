@@ -203,6 +203,23 @@ function staticPath(v) {
   return `/${BUCKET_PREFIX[bucketOf(v)]}/${encodeURIComponent(key)}/`;
 }
 
+/* Window sticker (Monroney) PDF on the manufacturer's own sticker
+   service, keyed by VIN — NEW vehicles only (Jeremy, 2026-12-23).
+   Ford serves every Ford VIN from FordDirect; Chrysler/Dodge/Jeep/
+   Ram from Chrysler's hostd service. Both URL patterns verified
+   live 2026-12-23 against 9 real inventory VINs (incl. an in-transit
+   unit): HTTP 200 + application/pdf on every sample. A new unit of
+   any other make gets no button (no verified endpoint). */
+function stickerUrl(v) {
+  if ((v.condition || '').toLowerCase() !== 'new') return null;
+  const vin = String(v.vin || '').trim();
+  if (!vin) return null;
+  const make = (v.make || '').trim().toLowerCase();
+  if (make === 'ford') return `https://www.windowsticker.forddirect.com/windowsticker.pdf?vin=${encodeURIComponent(vin)}`;
+  if (CDJR_MAKES.includes(make)) return `https://www.chrysler.com/hostd/windowsticker/getWindowStickerPdf.do?vin=${encodeURIComponent(vin)}`;
+  return null;
+}
+
 function specRows(v) {
   const rows = [];
   const push = (label, val) => {
@@ -321,7 +338,9 @@ function footerHTML() {
    vehicle's fields are baked in; the page value is its static path.
    Fires one vehicle_view on load (the SPA does the same when its
    detail page renders) plus call_click / text_click for tel:/sms:
-   taps. Best-effort only — every failure is swallowed. */
+   taps, and any anchor carrying data-track-event fires that event
+   type instead (the window-sticker link fires sticker_view).
+   Best-effort only — every failure is swallowed. */
 function trackingScript(v, pagePath, supabaseUrl, anonKey) {
   const payload = JSON.stringify({
     stock: v.stock_number || null,
@@ -374,9 +393,10 @@ function trackingScript(v, pagePath, supabaseUrl, anonKey) {
     document.addEventListener('click', function (event) {
       try {
         var target = event.target;
-        var anchor = target && target.closest
-          ? target.closest('a[href^="tel:"], a[href^="sms:"]')
-          : null;
+        if (!target || !target.closest) return;
+        var tagged = target.closest('a[data-track-event]');
+        if (tagged) { trackEvent(tagged.getAttribute('data-track-event')); return; }
+        var anchor = target.closest('a[href^="tel:"], a[href^="sms:"]');
         if (!anchor) return;
         var href = anchor.getAttribute('href') || '';
         trackEvent(href.indexOf('tel:') === 0 ? 'call_click' : 'text_click');
@@ -394,6 +414,7 @@ function renderVehiclePage(v, all, cssHref, supabaseUrl, anonKey) {
   const price = effPrice(v);
   const photos = usablePhotos(v);
   const bucket = bucketOf(v);
+  const sticker = stickerUrl(v);
   const rows = specRows(v);
   const feats = featureList(v);
   const similar = similarVehicles(v, all);
@@ -773,6 +794,7 @@ ${JSON.stringify(jsonld, null, 2)}
           <a class="btn-amber" href="sms:${PHONE_DIGITS}?body=${availBody}">Check Availability</a>
           <a class="btn-dark" href="sms:${PHONE_DIGITS}?body=${walkBody}">Request a Walkaround Video</a>
           <a class="btn-dark" href="/trade">Value My Trade</a>
+          ${sticker ? `<a class="btn-dark" href="${sticker}" target="_blank" rel="noopener" data-track-event="sticker_view">View window sticker</a>` : ''}
           <a class="btn-ghost" href="tel:${PHONE_DIGITS}">Call ${PHONE}</a>
         </div>
         ${rows.length ? `<div class="spec-grid">${rows.map(([label, val]) => `<div class="spec"><b>${esc(label)}</b><span>${esc(val)}</span></div>`).join('')}</div>` : ''}
