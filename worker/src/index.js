@@ -1335,11 +1335,12 @@ async function renderInbox(env, keyParam) {
       </div>
       ${lead.message ? `<div class="msg">${escHtml(lead.message)}</div>` : ''}
       ${photoBlock}
+      <div class="pactions"><button class="cbtn danger" type="button" data-del-lead="${escHtml(lead.id)}">Delete lead</button></div>
     </section>`;
   }).join('');
   const unmatchedBlock = (unmatched.length || unmatchedNote) ? `<section class="card orphan"><h2>Photo folders not tied to a lead</h2>
     ${unmatchedNote ? `<div class="dim">${escHtml(unmatchedNote)}</div>` : ''}
-    ${unmatched.map(u => `<div class="pcount">${escHtml(u.folder)} — ${u.paths.length} photo${u.paths.length === 1 ? '' : 's'}</div><div class="grid">${u.paths.map(p => thumb(p, shotLabel(p.split('/').pop()), null)).join('')}</div>`).join('')}
+    ${unmatched.map(u => `<div class="pcount">${escHtml(u.folder)} — ${u.paths.length} photo${u.paths.length === 1 ? '' : 's'}</div><div class="grid">${u.paths.map(p => thumb(p, shotLabel(p.split('/').pop()), null)).join('')}</div><div class="pactions"><button class="cbtn danger" type="button" data-del-folder="${escHtml(u.folder)}">Delete folder</button></div>`).join('')}
   </section>` : '';
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -1400,6 +1401,48 @@ document.querySelectorAll('[data-del-photos]').forEach(function (btn) {
     } catch (e) {
       btn.disabled = false;
       btn.textContent = 'Delete photos';
+      alert('Delete failed: ' + e.message);
+    }
+  });
+});
+document.querySelectorAll('[data-del-lead]').forEach(function (btn) {
+  btn.addEventListener('click', async function () {
+    if (!confirm('Delete this whole lead AND its photos? This cannot be undone.')) return;
+    btn.disabled = true;
+    btn.textContent = 'Deleting...';
+    try {
+      var r = await fetch('/inbox/delete-lead?key=' + ${JSON.stringify(keyParam)}, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ lead: btn.getAttribute('data-del-lead') })
+      });
+      var d = await r.json().catch(function () { return {}; });
+      if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+      location.reload();
+    } catch (e) {
+      btn.disabled = false;
+      btn.textContent = 'Delete lead';
+      alert('Delete failed: ' + e.message);
+    }
+  });
+});
+document.querySelectorAll('[data-del-folder]').forEach(function (btn) {
+  btn.addEventListener('click', async function () {
+    if (!confirm('Delete this whole photo folder? This cannot be undone.')) return;
+    btn.disabled = true;
+    btn.textContent = 'Deleting...';
+    try {
+      var r = await fetch('/inbox/delete-folder?key=' + ${JSON.stringify(keyParam)}, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ folder: btn.getAttribute('data-del-folder') })
+      });
+      var d = await r.json().catch(function () { return {}; });
+      if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+      location.reload();
+    } catch (e) {
+      btn.disabled = false;
+      btn.textContent = 'Delete folder';
       alert('Delete failed: ' + e.message);
     }
   });
@@ -1571,6 +1614,48 @@ async function deleteLeadPhotos(env, leadId) {
     await appendLeadNote(env, lead, `[Photos deleted from the Inbox — ${CT_FMT.format(new Date())} CT]`);
   }
   return { status: 200, payload: { deleted: photos.length } };
+}
+
+// POST /inbox/delete-lead { lead } — Jeremy asked 2026-12-23 for a way
+// to remove a whole entry from the Trade Inbox: deletes the lead's
+// stored photos first (same resolution as delete-photos), then the
+// lead row itself. Gone means gone — the page's button confirms first.
+async function deleteLead(env, leadId) {
+  const lead = await fetchLeadById(env, leadId);
+  if (!lead) return { status: 404, payload: { error: 'lead not found' } };
+  const photos = await resolveLeadPhotos(env, lead);
+  if (photos.length) {
+    await sbFetch(env, '/storage/v1/object/trade-photos', {
+      method: 'DELETE',
+      body: JSON.stringify({ prefixes: photos.map(p => p.path) })
+    });
+  }
+  await sbFetch(env, `/rest/v1/leads?id=eq.${encodeURIComponent(lead.id)}`, {
+    method: 'DELETE', headers: { Prefer: 'return=representation' }
+  });
+  return { status: 200, payload: { deleted: true, photos: photos.length } };
+}
+
+// POST /inbox/delete-folder { folder } — removes an orphan photo
+// folder (one no lead claims) from the bucket. The folder must exist
+// at the bucket root; anything with a path separator is refused.
+async function deleteOrphanFolder(env, folder) {
+  if (!folder || folder.includes('/') || folder.includes('..')) {
+    return { status: 400, payload: { error: 'bad folder name' } };
+  }
+  const root = await listBucketDir(env, '');
+  if (!root.some(i => !i.metadata && i.name === folder)) {
+    return { status: 404, payload: { error: 'folder not found' } };
+  }
+  const items = await listBucketDir(env, folder);
+  const paths = items.filter(i => i.metadata).map(i => `${folder}/${i.name}`);
+  if (paths.length) {
+    await sbFetch(env, '/storage/v1/object/trade-photos', {
+      method: 'DELETE',
+      body: JSON.stringify({ prefixes: paths })
+    });
+  }
+  return { status: 200, payload: { deleted: paths.length } };
 }
 
 /* ------------------------------------------------------ site analytics
@@ -2223,6 +2308,30 @@ export default {
       try {
         const body = await request.json().catch(() => ({}));
         const { status, payload } = await deleteLeadPhotos(env, String(body.lead || ''));
+        return Response.json(payload, { status });
+      } catch (e) {
+        return Response.json({ error: String(e && e.message || e).slice(0, 200) }, { status: 500 });
+      }
+    }
+    if (request.method === 'POST' && url.pathname === '/inbox/delete-lead') {
+      if (!env.INBOX_KEY || url.searchParams.get('key') !== env.INBOX_KEY.trim()) {
+        return Response.json({ error: 'unauthorized' }, { status: 401 });
+      }
+      try {
+        const body = await request.json().catch(() => ({}));
+        const { status, payload } = await deleteLead(env, String(body.lead || ''));
+        return Response.json(payload, { status });
+      } catch (e) {
+        return Response.json({ error: String(e && e.message || e).slice(0, 200) }, { status: 500 });
+      }
+    }
+    if (request.method === 'POST' && url.pathname === '/inbox/delete-folder') {
+      if (!env.INBOX_KEY || url.searchParams.get('key') !== env.INBOX_KEY.trim()) {
+        return Response.json({ error: 'unauthorized' }, { status: 401 });
+      }
+      try {
+        const body = await request.json().catch(() => ({}));
+        const { status, payload } = await deleteOrphanFolder(env, String(body.folder || ''));
         return Response.json(payload, { status });
       } catch (e) {
         return Response.json({ error: String(e && e.message || e).slice(0, 200) }, { status: 500 });
