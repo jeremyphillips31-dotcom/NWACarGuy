@@ -53,6 +53,23 @@ const PHONE = '479-409-7545';
 const PHONE_DIGITS = '4794097545';
 const BEACON_TOKEN = 'b06a139a90974ce2b433fe19fbd961f8';
 
+/* Payment estimator credit tiers (UX preview, 2026-12-22).
+   Average auto-loan APRs by credit range from Experian's State of
+   the Automotive Finance Market, Q3 2025 (VantageScore bands) —
+   national AVERAGES, never an offer and never a dealer-supplied
+   rate. Refresh these constants when a newer quarter is published.
+   New-car averages are used on /ford/ + /cdjr/ pages, used-car
+   averages on /used/ pages. Tier labels are plain-language; the
+   score ranges are Experian's bands. */
+const ESTIMATOR_TIERS = [
+  { id: 'excellent', label: 'Excellent', range: '781–850', newApr: 4.88, usedApr: 7.43 },
+  { id: 'good', label: 'Good', range: '661–780', newApr: 6.51, usedApr: 9.65 },
+  { id: 'average', label: 'Average', range: '601–660', newApr: 9.77, usedApr: 14.11 },
+  { id: 'fair', label: 'Fair', range: '501–600', newApr: 13.34, usedApr: 19.00 },
+  { id: 'building', label: 'Building credit', range: '300–500', newApr: 15.85, usedApr: 21.60 }
+];
+const ESTIMATOR_SOURCE = 'Experian, State of the Automotive Finance Market, Q3 2025';
+
 /* ------------------------------------------------------------ env */
 async function loadEnv() {
   const env = { ...process.env };
@@ -429,6 +446,105 @@ function renderVehiclePage(v, all, cssHref, supabaseUrl, anonKey) {
     offers: offer
   };
 
+  /* Payment estimator block (vehicle pages only, client-side only —
+     no input is sent or stored anywhere). The APR comes from the
+     visitor's credit range via the Experian average table above;
+     the site never supplies its own rate. Framed as an estimate in
+     every label, per Jeremy's condition. */
+  const estIsUsed = bucket === 'used';
+  const estRealBody = encodeURIComponent(`Hi Jeremy, I ran the payment estimator on the ${title} (${stockTag}) — can you give me the real number on it?`);
+  const estTierOptions = ESTIMATOR_TIERS.map(t => {
+    const apr = estIsUsed ? t.usedApr : t.newApr;
+    return `<option value="${t.id}" data-apr="${apr}"${t.id === 'average' ? ' selected' : ''}>${t.label} (${t.range})</option>`;
+  }).join('');
+  const estDefaultTier = ESTIMATOR_TIERS.find(t => t.id === 'average');
+  const estDefaultApr = estIsUsed ? estDefaultTier.usedApr : estDefaultTier.newApr;
+  const estimator = `
+    <section class="estimator" id="estimator">
+      <h2>Estimate your payment</h2>
+      <p class="est-intro">Run your own numbers on this vehicle. Everything you type stays on this page — nothing is sent or saved anywhere.</p>
+      <div class="est-grid">
+        <label class="est-field">Vehicle price
+          <input id="est-price" type="number" inputmode="decimal" min="0" step="any" value="${price != null ? price : ''}" placeholder="Enter price" />
+        </label>
+        <label class="est-field">Cash down
+          <input id="est-down" type="number" inputmode="decimal" min="0" step="any" value="0" />
+        </label>
+        <label class="est-field">Trade-in value
+          <input id="est-trade" type="number" inputmode="decimal" min="0" step="any" value="0" />
+        </label>
+        <label class="est-field">Payoff on your trade (what you still owe)
+          <input id="est-payoff" type="number" inputmode="decimal" min="0" step="any" value="0" />
+        </label>
+        <label class="est-field">Your credit range
+          <select id="est-tier">${estTierOptions}</select>
+        </label>
+        <div class="est-field est-ratebox">Average rate for this range
+          <div class="est-rate"><b id="est-rate-val">${estDefaultApr.toFixed(2)}%</b> APR</div>
+        </div>
+        <label class="est-field">Loan term
+          <select id="est-term">
+            <option value="36">36 months</option>
+            <option value="48">48 months</option>
+            <option value="60" selected>60 months</option>
+            <option value="72">72 months</option>
+            <option value="84">84 months</option>
+          </select>
+        </label>
+      </div>
+      <div class="est-out">
+        <div class="est-out-label">Estimated payment</div>
+        <div class="est-amount" id="est-amount">$&mdash;</div>
+        <div class="est-financed" id="est-financed"></div>
+      </div>
+      <p class="est-disclaimer">This is an estimate built from the numbers you put in — not a quote and not an offer. Your real payment depends on credit approval, taxes and fees, and what your trade is actually worth. I don't mark up interest rates, and I'll give you the real number in writing before you ever come in.</p>
+      <a class="btn-amber" href="sms:${PHONE_DIGITS}?body=${estRealBody}">Text Jeremy for the real number</a>
+      <p class="est-source">Rates are national averages by credit range for ${estIsUsed ? 'used' : 'new'}-car loans — ${ESTIMATOR_SOURCE}. Averages are not an offer of credit; your actual rate comes from the lender.</p>
+    </section>
+    <script>
+    (function () {
+      var priceEl = document.getElementById('est-price');
+      if (!priceEl) return;
+      var downEl = document.getElementById('est-down');
+      var tradeEl = document.getElementById('est-trade');
+      var payoffEl = document.getElementById('est-payoff');
+      var tierEl = document.getElementById('est-tier');
+      var termEl = document.getElementById('est-term');
+      var rateVal = document.getElementById('est-rate-val');
+      var amtEl = document.getElementById('est-amount');
+      var finEl = document.getElementById('est-financed');
+      function num(el) { var v = parseFloat(el.value); return (isFinite(v) && v > 0) ? v : 0; }
+      function fmt(n) { return '$' + Math.round(n).toLocaleString('en-US'); }
+      function calc() {
+        var opt = tierEl.options[tierEl.selectedIndex];
+        var apr = parseFloat(opt.getAttribute('data-apr')) || 0;
+        rateVal.textContent = apr.toFixed(2) + '%';
+        var price = num(priceEl);
+        var financed = price - num(downEl) - (num(tradeEl) - num(payoffEl));
+        var n = parseInt(termEl.value, 10) || 60;
+        if (price <= 0) {
+          amtEl.textContent = '$—';
+          finEl.textContent = 'Enter the vehicle price to estimate a payment.';
+          return;
+        }
+        if (financed <= 0) {
+          amtEl.textContent = '$0';
+          finEl.textContent = 'On the numbers you entered, your cash down and trade cover the price — nothing left to finance.';
+          return;
+        }
+        var r = apr / 100 / 12;
+        var m = r > 0 ? financed * r / (1 - Math.pow(1 + r, -n)) : financed / n;
+        amtEl.textContent = fmt(m) + '/mo';
+        finEl.textContent = 'Estimated amount financed: ' + fmt(financed) + ' over ' + n + ' months at ' + apr.toFixed(2) + '% APR (the average for this credit range).';
+      }
+      [priceEl, downEl, tradeEl, payoffEl, tierEl, termEl].forEach(function (el) {
+        el.addEventListener('input', calc);
+        el.addEventListener('change', calc);
+      });
+      calc();
+    })();
+    </script>`;
+
   const gallery = photos.length
     ? `<img class="gallery-main" src="${esc(photos[0])}" alt="${esc(title)}" />
         ${photos.length > 1 ? `<div class="thumbs-static">${photos.slice(1).map(u => `<img src="${esc(u)}" alt="${esc(title)}" loading="lazy" />`).join('')}</div>` : ''}`
@@ -484,6 +600,24 @@ ${JSON.stringify(jsonld, null, 2)}
       .static-note { margin-top: 18px; font-size: 14.5px; color: var(--muted); }
       .static-note a { color: var(--gold); font-weight: 700; }
       .intent-row .btn-ghost { text-decoration: none; }
+      /* Payment estimator (vehicle pages only): a quiet card under the
+         vehicle section — same border/radius language as the rest of
+         the page. All math runs in the inline script; nothing leaves
+         the page. */
+      .estimator { margin-top: 28px; border: 1px solid var(--line); border-radius: var(--radius, 12px); padding: 22px; background: var(--bg-soft); }
+      .estimator h2 { margin: 0 0 6px; font-size: 22px; }
+      .est-intro { margin: 0 0 16px; color: var(--muted); font-size: 14.5px; line-height: 1.5; }
+      .est-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px; }
+      .est-field { display: flex; flex-direction: column; gap: 6px; font-size: 13.5px; font-weight: 700; color: var(--ink-soft); }
+      .est-field input, .est-field select { font: inherit; font-weight: 600; padding: 11px 12px; border: 1px solid var(--line); border-radius: 9px; background: #fff; color: var(--ink); width: 100%; }
+      .est-rate { font-size: 19px; font-weight: 800; color: var(--ink); padding: 8px 0 2px; }
+      .est-out { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 14px; }
+      .est-out-label { font-size: 13px; font-weight: 700; letter-spacing: .4px; text-transform: uppercase; color: var(--muted); }
+      .est-amount { font-size: 34px; font-weight: 800; line-height: 1.15; }
+      .est-financed { color: var(--muted); font-size: 14px; margin-top: 2px; }
+      .est-disclaimer { font-size: 14.5px; line-height: 1.55; margin: 16px 0 14px; }
+      .est-source { font-size: 12px; color: var(--muted); line-height: 1.5; margin: 14px 0 0; }
+      @media (max-width: 640px) { .est-grid { grid-template-columns: 1fr; } }
       /* Sticky mobile action bar (UX preview, 2026-12-22): fixed to the
          bottom of the screen on phones only — desktop keeps the header
          call button and the intent row, so the bar is display:none
@@ -523,6 +657,7 @@ ${JSON.stringify(jsonld, null, 2)}
         <p class="static-note">Shopping on the live site? <a href="/#/vehicle/${encodeURIComponent(appKey(v) || key)}">Open this vehicle in the full NWA Car Guy inventory</a> — or <a href="/#/inventory">browse everything on the ground</a>.</p>
       </div>
     </section>
+    ${estimator}
     ${feats.length ? `
     <section class="features-block">
       <h2>Features &amp; equipment</h2>
