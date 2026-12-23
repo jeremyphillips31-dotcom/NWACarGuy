@@ -53,6 +53,23 @@ const PHONE = '479-409-7545';
 const PHONE_DIGITS = '4794097545';
 const BEACON_TOKEN = 'b06a139a90974ce2b433fe19fbd961f8';
 
+/* Payment estimator credit tiers (UX preview, 2026-12-22).
+   Average auto-loan APRs by credit range from Experian's State of
+   the Automotive Finance Market, Q3 2025 (VantageScore bands) —
+   national AVERAGES, never an offer and never a dealer-supplied
+   rate. Refresh these constants when a newer quarter is published.
+   New-car averages are used on /ford/ + /cdjr/ pages, used-car
+   averages on /used/ pages. Tier labels are plain-language; the
+   score ranges are Experian's bands. */
+const ESTIMATOR_TIERS = [
+  { id: 'excellent', label: 'Excellent', range: '781–850', newApr: 4.88, usedApr: 7.43 },
+  { id: 'good', label: 'Good', range: '661–780', newApr: 6.51, usedApr: 9.65 },
+  { id: 'average', label: 'Average', range: '601–660', newApr: 9.77, usedApr: 14.11 },
+  { id: 'fair', label: 'Fair', range: '501–600', newApr: 13.34, usedApr: 19.00 },
+  { id: 'building', label: 'Building credit', range: '300–500', newApr: 15.85, usedApr: 21.60 }
+];
+const ESTIMATOR_SOURCE = 'Experian, State of the Automotive Finance Market, Q3 2025';
+
 /* ------------------------------------------------------------ env */
 async function loadEnv() {
   const env = { ...process.env };
@@ -293,6 +310,7 @@ function footerHTML() {
   <footer class="site-footer">
     <div class="big">One guy. Every truck. No runaround.</div>
     <div>Jeremy Phillips &bull; Springdale, Arkansas &bull; Call / Text ${PHONE}</div>
+    <div class="social"><a href="https://facebook.com/jeremy.phillips.750" target="_blank" rel="noopener">Facebook &mdash; Jeremy Phillips</a> &middot; <a href="https://www.facebook.com/TheNWACarGuy" target="_blank" rel="noopener">Facebook &mdash; NWA Car Guy</a> &middot; <a href="https://www.instagram.com/nwacarguy/" target="_blank" rel="noopener">Instagram &mdash; @nwacarguy</a> &middot; <a href="https://www.youtube.com/@NwaCarGuy" target="_blank" rel="noopener">YouTube &mdash; NwaCarGuy</a></div>
     <div class="legal"><a href="/blog/">Blog</a> &middot; <a href="https://nwacarguy.com/privacy">Privacy Policy</a> &middot; <a href="https://nwacarguy.com/terms">Terms &amp; Conditions</a></div>
     <p class="fine">Pricing, availability, equipment, and mileage should be verified before purchase. Inventory is shared across Lewis Automotive Group stores. This site is operated by Jeremy Phillips as an inventory and lead tool.</p>
   </footer>`;
@@ -352,6 +370,7 @@ function trackingScript(v, pagePath, supabaseUrl, anonKey) {
       } catch (e) { /* Tracking is best-effort only. */ }
     }
     trackEvent('vehicle_view');
+    document.addEventListener('nwa-tour-start', function () { trackEvent('tour_start'); });
     document.addEventListener('click', function (event) {
       try {
         var target = event.target;
@@ -384,7 +403,10 @@ function renderVehiclePage(v, all, cssHref, supabaseUrl, anonKey) {
     v.stock_number ? `Stock #${v.stock_number}` : '',
     v.store || ''
   ].filter(Boolean).join(' &bull; ');
-  const smsBody = encodeURIComponent(`Hi Jeremy, can you send me details on the ${title}${v.stock_number ? `, stock ${v.stock_number}` : ''}?`);
+  const stockTag = `stock ${v.stock_number || key}`;
+  const smsBody = encodeURIComponent(`Hi Jeremy, I'm looking at the ${title} (${stockTag}) on nwacarguy.com`);
+  const availBody = encodeURIComponent(`Hi Jeremy, is the ${title} (${stockTag}) still available?`);
+  const walkBody = encodeURIComponent(`Hi Jeremy, could you shoot a quick walkaround video of the ${title} (${stockTag}) and text it to me?`);
   const pageTitle = `${title} for sale in Northwest Arkansas — ${priceLabel(v)} | NWA Car Guy`;
   const descBits = [
     `${title} for sale${v.store ? ` at ${decodeEntities(v.store)}` : ''}`,
@@ -414,6 +436,8 @@ function renderVehiclePage(v, all, cssHref, supabaseUrl, anonKey) {
     ...(v.make ? { brand: { '@type': 'Brand', name: decodeEntities(v.make) } } : {}),
     ...(v.model ? { model: decodeEntities(v.model) } : {}),
     ...(v.year ? { vehicleModelDate: String(v.year) } : {}),
+    ...(v.stock_number ? { sku: decodeEntities(v.stock_number) } : {}),
+    ...((v.body_style || derivedBodyLabel(v)) ? { bodyType: decodeEntities(v.body_style || derivedBodyLabel(v)) } : {}),
     ...(v.vin ? { vehicleIdentificationNumber: v.vin } : {}),
     ...(v.mileage != null && v.mileage !== '' ? { mileageFromOdometer: { '@type': 'QuantitativeValue', value: Number(v.mileage), unitCode: 'SMI' } } : {}),
     ...(v.exterior_color ? { color: decodeEntities(v.exterior_color) } : {}),
@@ -423,6 +447,204 @@ function renderVehiclePage(v, all, cssHref, supabaseUrl, anonKey) {
     ...(photos.length ? { image: photos } : {}),
     offers: offer
   };
+
+  /* Payment estimator block (vehicle pages only, client-side only —
+     no input is sent or stored anywhere). The APR comes from the
+     visitor's credit range via the Experian average table above;
+     the site never supplies its own rate. Framed as an estimate in
+     every label, per Jeremy's condition. */
+  const estIsUsed = bucket === 'used';
+  const estRealBody = encodeURIComponent(`Hi Jeremy, I ran the payment estimator on the ${title} (${stockTag}) — can you give me the real number on it?`);
+  const estTierOptions = ESTIMATOR_TIERS.map(t => {
+    const apr = estIsUsed ? t.usedApr : t.newApr;
+    return `<option value="${t.id}" data-apr="${apr}"${t.id === 'average' ? ' selected' : ''}>${t.label} (${t.range})</option>`;
+  }).join('');
+  const estDefaultTier = ESTIMATOR_TIERS.find(t => t.id === 'average');
+  const estDefaultApr = estIsUsed ? estDefaultTier.usedApr : estDefaultTier.newApr;
+  const estimator = `
+    <section class="estimator" id="estimator">
+      <h2>Estimate your payment</h2>
+      <p class="est-intro">Run your own numbers on this vehicle. Everything you type stays on this page — nothing is sent or saved anywhere.</p>
+      <div class="est-grid">
+        <label class="est-field">Vehicle price
+          <input id="est-price" type="number" inputmode="decimal" min="0" step="any" value="${price != null ? price : ''}" placeholder="Enter price" />
+        </label>
+        <label class="est-field">Cash down
+          <input id="est-down" type="number" inputmode="decimal" min="0" step="any" value="0" />
+        </label>
+        <label class="est-field">Trade-in value
+          <input id="est-trade" type="number" inputmode="decimal" min="0" step="any" value="0" />
+        </label>
+        <label class="est-field">Payoff on your trade (what you still owe)
+          <input id="est-payoff" type="number" inputmode="decimal" min="0" step="any" value="0" />
+        </label>
+        <label class="est-field">Your credit range
+          <select id="est-tier">${estTierOptions}</select>
+        </label>
+        <div class="est-field est-ratebox">Average rate for this range
+          <div class="est-rate"><b id="est-rate-val">${estDefaultApr.toFixed(2)}%</b> APR</div>
+        </div>
+        <label class="est-field">Loan term
+          <select id="est-term">
+            <option value="36">36 months</option>
+            <option value="48">48 months</option>
+            <option value="60" selected>60 months</option>
+            <option value="72">72 months</option>
+            <option value="84">84 months</option>
+          </select>
+        </label>
+      </div>
+      <div class="est-out">
+        <div class="est-out-label">Estimated payment</div>
+        <div class="est-amount" id="est-amount">$&mdash;</div>
+        <div class="est-financed" id="est-financed"></div>
+      </div>
+      <p class="est-disclaimer">This is an estimate built from the numbers you put in — not a quote and not an offer. Your real payment depends on credit approval, taxes and fees, and what your trade is actually worth. I don't mark up interest rates, and I'll give you the real number in writing before you ever come in.</p>
+      <a class="btn-amber" href="sms:${PHONE_DIGITS}?body=${estRealBody}">Text Jeremy for the real number</a>
+      <p class="est-source">Rates are national averages by credit range for ${estIsUsed ? 'used' : 'new'}-car loans — ${ESTIMATOR_SOURCE}. Averages are not an offer of credit; your actual rate comes from the lender.</p>
+    </section>
+    <script>
+    (function () {
+      var priceEl = document.getElementById('est-price');
+      if (!priceEl) return;
+      var downEl = document.getElementById('est-down');
+      var tradeEl = document.getElementById('est-trade');
+      var payoffEl = document.getElementById('est-payoff');
+      var tierEl = document.getElementById('est-tier');
+      var termEl = document.getElementById('est-term');
+      var rateVal = document.getElementById('est-rate-val');
+      var amtEl = document.getElementById('est-amount');
+      var finEl = document.getElementById('est-financed');
+      function num(el) { var v = parseFloat(el.value); return (isFinite(v) && v > 0) ? v : 0; }
+      function fmt(n) { return '$' + Math.round(n).toLocaleString('en-US'); }
+      function calc() {
+        var opt = tierEl.options[tierEl.selectedIndex];
+        var apr = parseFloat(opt.getAttribute('data-apr')) || 0;
+        rateVal.textContent = apr.toFixed(2) + '%';
+        var price = num(priceEl);
+        var financed = price - num(downEl) - (num(tradeEl) - num(payoffEl));
+        var n = parseInt(termEl.value, 10) || 60;
+        if (price <= 0) {
+          amtEl.textContent = '$—';
+          finEl.textContent = 'Enter the vehicle price to estimate a payment.';
+          return;
+        }
+        if (financed <= 0) {
+          amtEl.textContent = '$0';
+          finEl.textContent = 'On the numbers you entered, your cash down and trade cover the price — nothing left to finance.';
+          return;
+        }
+        var r = apr / 100 / 12;
+        var m = r > 0 ? financed * r / (1 - Math.pow(1 + r, -n)) : financed / n;
+        amtEl.textContent = fmt(m) + '/mo';
+        finEl.textContent = 'Estimated amount financed: ' + fmt(financed) + ' over ' + n + ' months at ' + apr.toFixed(2) + '% APR (the average for this credit range).';
+      }
+      [priceEl, downEl, tradeEl, payoffEl, tierEl, termEl].forEach(function (el) {
+        el.addEventListener('input', calc);
+        el.addEventListener('change', calc);
+      });
+      calc();
+    })();
+    </script>`;
+
+  /* Virtual Walkaround (UX preview, 2026-12-22): a step-through
+     player over the vehicle's EXISTING gallery photos — same URLs,
+     no new assets. Ordering is rule-based only: the gallery's own
+     feed sequence, untouched. Captions are conservative — the first
+     photo is the feed's front 3/4 hero shot and the second is
+     another exterior angle on this feed, so those two get stage
+     labels; every other photo gets a neutral "Photo i of N" rather
+     than a guessed label. Galleries under 6 photos get NO tour
+     block (the static gallery already shows everything; a 3-photo
+     "tour" would be a slideshow of the same thumbs). Vanilla JS,
+     client-side only. */
+  const WA_MIN_PHOTOS = 6;
+  const walkaround = photos.length >= WA_MIN_PHOTOS ? `
+    <section class="walkaround" id="walkaround">
+      <h2>Virtual Walkaround</h2>
+      <p class="wa-intro">Take the tour — every photo of this vehicle, in the order the gallery runs. Press play and let it walk you around, or tap the photo: right side for the next one, left side to go back.</p>
+      <div class="wa-stage" id="wa-stage" tabindex="0" role="button" aria-label="Virtual walkaround viewer. Activate the Next and Back buttons, tap the photo, or use the arrow keys to move through the photos.">
+        <img id="wa-img" src="${esc(photos[0])}" alt="${esc(title)} — walkaround photo 1 of ${photos.length}" />
+        <div class="wa-caption" id="wa-caption"></div>
+        <div class="wa-progress"><span id="wa-bar"></span></div>
+      </div>
+      <div class="wa-controls">
+        <button type="button" class="btn-ghost" id="wa-prev">&larr; Back</button>
+        <button type="button" class="btn-amber" id="wa-play">Play</button>
+        <button type="button" class="btn-ghost" id="wa-next">Next &rarr;</button>
+      </div>
+    </section>
+    <script>
+    (function () {
+      var stage = document.getElementById('wa-stage');
+      if (!stage) return;
+      var PHOTOS = ${JSON.stringify(photos)};
+      var LABELS = ${JSON.stringify(photos.map((_, i) => i === 0 ? 'Front 3/4 view' : i === 1 ? 'Exterior view' : ''))};
+      var img = document.getElementById('wa-img');
+      var cap = document.getElementById('wa-caption');
+      var bar = document.getElementById('wa-bar');
+      var playBtn = document.getElementById('wa-play');
+      var idx = 0, timer = null, started = false;
+      var reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      function caption(i) {
+        var base = 'Photo ' + (i + 1) + ' of ' + PHOTOS.length;
+        return LABELS[i] ? LABELS[i] + ' · ' + base : base;
+      }
+      function show(i, animate) {
+        idx = (i + PHOTOS.length) % PHOTOS.length;
+        img.style.opacity = '0';
+        setTimeout(function () {
+          img.src = PHOTOS[idx];
+          img.alt = ${JSON.stringify(`${title} — walkaround photo `)} + (idx + 1) + ' of ' + PHOTOS.length;
+          img.classList.remove('wa-kb-a', 'wa-kb-b');
+          if (animate && !reduceMotion) {
+            void img.offsetWidth;
+            img.classList.add(idx % 2 ? 'wa-kb-b' : 'wa-kb-a');
+          }
+          img.style.opacity = '1';
+        }, animate ? 160 : 0);
+        cap.textContent = caption(idx);
+        bar.style.width = ((idx + 1) / PHOTOS.length * 100) + '%';
+        var next = new Image();
+        next.src = PHOTOS[(idx + 1) % PHOTOS.length];
+      }
+      function start() {
+        if (timer) return;
+        timer = setInterval(function () { show(idx + 1, true); }, 3500);
+        playBtn.textContent = 'Pause';
+        if (!started) {
+          started = true;
+          try { document.dispatchEvent(new Event('nwa-tour-start')); } catch (e) {}
+        }
+      }
+      function stop() {
+        if (timer) { clearInterval(timer); timer = null; }
+        playBtn.textContent = 'Play';
+      }
+      playBtn.addEventListener('click', function () { timer ? stop() : start(); });
+      document.getElementById('wa-next').addEventListener('click', function () { stop(); show(idx + 1, true); });
+      document.getElementById('wa-prev').addEventListener('click', function () { stop(); show(idx - 1, true); });
+      stage.addEventListener('click', function (event) {
+        var rect = stage.getBoundingClientRect();
+        var x = (event.clientX - rect.left) / rect.width;
+        stop();
+        show(idx + (x < 0.5 ? -1 : 1), true);
+      });
+      stage.addEventListener('keydown', function (event) {
+        if (event.key === 'ArrowRight') { stop(); show(idx + 1, true); }
+        if (event.key === 'ArrowLeft') { stop(); show(idx - 1, true); }
+      });
+      document.addEventListener('visibilitychange', function () { if (document.hidden) stop(); });
+      show(0, false);
+      if (!reduceMotion && 'IntersectionObserver' in window) {
+        var seen = false;
+        var io = new IntersectionObserver(function (entries) {
+          if (!seen && entries[0].isIntersecting) { seen = true; start(); io.disconnect(); }
+        }, { threshold: 0.35 });
+        io.observe(stage);
+      }
+    })();
+    </script>` : '';
 
   const gallery = photos.length
     ? `<img class="gallery-main" src="${esc(photos[0])}" alt="${esc(title)}" />
@@ -478,6 +700,60 @@ ${JSON.stringify(jsonld, null, 2)}
       .thumbs-static img { width: 120px; height: 86px; object-fit: cover; border-radius: 9px; display: block; background: var(--bg-soft); }
       .static-note { margin-top: 18px; font-size: 14.5px; color: var(--muted); }
       .static-note a { color: var(--gold); font-weight: 700; }
+      .intent-row .btn-ghost { text-decoration: none; }
+      /* Payment estimator (vehicle pages only): a quiet card under the
+         vehicle section — same border/radius language as the rest of
+         the page. All math runs in the inline script; nothing leaves
+         the page. */
+      .estimator { margin-top: 28px; border: 1px solid var(--line); border-radius: var(--radius, 12px); padding: 22px; background: var(--bg-soft); }
+      .estimator h2 { margin: 0 0 6px; font-size: 22px; }
+      .est-intro { margin: 0 0 16px; color: var(--muted); font-size: 14.5px; line-height: 1.5; }
+      .est-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px; }
+      .est-field { display: flex; flex-direction: column; gap: 6px; font-size: 13.5px; font-weight: 700; color: var(--ink-soft); }
+      .est-field input, .est-field select { font: inherit; font-weight: 600; padding: 11px 12px; border: 1px solid var(--line); border-radius: 9px; background: #fff; color: var(--ink); width: 100%; }
+      .est-rate { font-size: 19px; font-weight: 800; color: var(--ink); padding: 8px 0 2px; }
+      .est-out { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 14px; }
+      .est-out-label { font-size: 13px; font-weight: 700; letter-spacing: .4px; text-transform: uppercase; color: var(--muted); }
+      .est-amount { font-size: 34px; font-weight: 800; line-height: 1.15; }
+      .est-financed { color: var(--muted); font-size: 14px; margin-top: 2px; }
+      .est-disclaimer { font-size: 14.5px; line-height: 1.55; margin: 16px 0 14px; }
+      .est-source { font-size: 12px; color: var(--muted); line-height: 1.5; margin: 14px 0 0; }
+      @media (max-width: 640px) { .est-grid { grid-template-columns: 1fr; } }
+      /* Virtual Walkaround player: 4:3 stage (matches the gallery's
+         framing), Ken Burns drift on the photo while it sits, a
+         caption chip and a thin progress bar. Motion is disabled
+         for visitors who prefer reduced motion (CSS + the script
+         also skips autoplay there). */
+      .walkaround { margin-top: 28px; }
+      .walkaround h2 { margin: 0 0 6px; font-size: 22px; }
+      .wa-intro { margin: 0 0 14px; color: var(--muted); font-size: 14.5px; line-height: 1.5; }
+      .wa-stage { position: relative; aspect-ratio: 4 / 3; overflow: hidden; border-radius: var(--radius, 14px); background: var(--bg-soft); cursor: pointer; }
+      .wa-stage:focus-visible { outline: 3px solid var(--gold); outline-offset: 2px; }
+      .wa-stage img { width: 100%; height: 100%; object-fit: cover; display: block; transition: opacity .16s ease; }
+      .wa-stage img.wa-kb-a { animation: wa-kb-a 6s ease-out forwards; }
+      .wa-stage img.wa-kb-b { animation: wa-kb-b 6s ease-out forwards; }
+      @keyframes wa-kb-a { from { transform: scale(1) translate(0, 0); } to { transform: scale(1.12) translate(-1.5%, -1.5%); } }
+      @keyframes wa-kb-b { from { transform: scale(1.12) translate(1.5%, 1%); } to { transform: scale(1) translate(0, 0); } }
+      @media (prefers-reduced-motion: reduce) { .wa-stage img { animation: none !important; } }
+      .wa-caption { position: absolute; left: 12px; bottom: 14px; background: rgba(20, 22, 26, .82); color: #fff; font-size: 13px; font-weight: 700; padding: 6px 12px; border-radius: 999px; pointer-events: none; }
+      .wa-progress { position: absolute; left: 0; right: 0; bottom: 0; height: 4px; background: rgba(255, 255, 255, .25); }
+      .wa-progress span { display: block; height: 100%; width: 0; background: var(--gold); transition: width .3s ease; }
+      .wa-controls { display: flex; gap: 10px; margin-top: 12px; flex-wrap: wrap; }
+      .wa-controls .btn-amber, .wa-controls .btn-ghost { flex: 1; text-align: center; }
+      /* Sticky mobile action bar (UX preview, 2026-12-22): fixed to the
+         bottom of the screen on phones only — desktop keeps the header
+         call button and the intent row, so the bar is display:none
+         above 860px. Both buttons are plain sms: links, so the page's
+         existing delegated click tracker records them as text_click
+         with this vehicle's fields, same as every other CTA. */
+      .sticky-cta { display: none; }
+      @media (max-width: 860px) {
+        .sticky-cta { display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 60; gap: 10px; padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); background: rgba(20, 22, 26, .97); box-shadow: 0 -2px 14px rgba(0, 0, 0, .25); }
+        .sticky-btn { flex: 1; text-align: center; padding: 13px 8px; border-radius: 999px; font-weight: 700; font-size: 15px; text-decoration: none; }
+        .sticky-text { background: var(--gold); color: #fff; }
+        .sticky-avail { background: #fff; color: var(--ink); }
+        body { padding-bottom: 78px; }
+      }
     </style>
   </head>
   <body>
@@ -493,14 +769,18 @@ ${JSON.stringify(jsonld, null, 2)}
         <div class="meta">${metaBits}</div>
         <div class="price big">${priceLabel(v)}</div>
         <p class="guarantee">${guarantee(v)}</p>
-        <div class="detail-ctas">
-          <a class="btn-amber" href="sms:${PHONE_DIGITS}?body=${smsBody}">Text Jeremy about this vehicle</a>
-          <a class="btn-dark" href="tel:${PHONE_DIGITS}">Call ${PHONE}</a>
+        <div class="detail-ctas intent-row">
+          <a class="btn-amber" href="sms:${PHONE_DIGITS}?body=${availBody}">Check Availability</a>
+          <a class="btn-dark" href="sms:${PHONE_DIGITS}?body=${walkBody}">Request a Walkaround Video</a>
+          <a class="btn-dark" href="/trade">Value My Trade</a>
+          <a class="btn-ghost" href="tel:${PHONE_DIGITS}">Call ${PHONE}</a>
         </div>
         ${rows.length ? `<div class="spec-grid">${rows.map(([label, val]) => `<div class="spec"><b>${esc(label)}</b><span>${esc(val)}</span></div>`).join('')}</div>` : ''}
         <p class="static-note">Shopping on the live site? <a href="/#/vehicle/${encodeURIComponent(appKey(v) || key)}">Open this vehicle in the full NWA Car Guy inventory</a> — or <a href="/#/inventory">browse everything on the ground</a>.</p>
       </div>
     </section>
+    ${walkaround}
+    ${estimator}
     ${feats.length ? `
     <section class="features-block">
       <h2>Features &amp; equipment</h2>
@@ -513,6 +793,10 @@ ${JSON.stringify(jsonld, null, 2)}
     <section class="grid">${similarCards}</section>` : ''}
   </div>
   ${footerHTML()}
+  <div class="sticky-cta">
+    <a class="sticky-btn sticky-text" href="sms:${PHONE_DIGITS}?body=${smsBody}">Text Jeremy</a>
+    <a class="sticky-btn sticky-avail" href="sms:${PHONE_DIGITS}?body=${availBody}">Check Availability</a>
+  </div>
   ${trackingScript(v, pagePath, supabaseUrl, anonKey)}
   <script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "${BEACON_TOKEN}"}'></script>
   </body>

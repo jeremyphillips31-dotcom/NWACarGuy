@@ -180,6 +180,23 @@ function bodyStyle(vehicle) {
   return null;
 }
 
+// The trade-photo flow collects the vehicle as free text ("2019 Ford
+// F-150"), not a structured inventory record. Derive the photo-outline
+// body style from that text with the same model keywords bodyStyle()
+// uses above, so there is one classifier, not two. Returns null when
+// the text doesn't say — the caller then asks with one tap.
+function photoBodyStyle(text) {
+  const t = String(text || '').toLowerCase();
+  if (!t.trim()) return null;
+  if (TRUCK_MODELS.some(m => t.includes(m))) return 'truck';
+  if (SUV_MODELS.some(m => t.includes(m))) return 'suv';
+  // bodyStyle() calls any other named model a car; on free text, only
+  // trust that when the text actually looks like a vehicle (a year and
+  // at least two words) — otherwise ask instead of guessing.
+  if (/\b(19|20)\d{2}\b/.test(t) && t.trim().split(/\s+/).length >= 2) return 'car';
+  return null;
+}
+
 function isSuperDuty(vehicle) {
   const hay = `${(vehicle.title || '').toLowerCase()} ${(vehicle.model || '').toLowerCase()}`;
   return hay.includes('super duty') || /f-250|f-350|f-450/.test(hay);
@@ -218,6 +235,7 @@ function footerHTML() {
   <footer class="site-footer">
     <div class="big">One guy. Every truck. No runaround.</div>
     <div>Jeremy Phillips &bull; Springdale, Arkansas &bull; Call / Text ${PHONE}</div>
+    <div class="social"><a href="https://facebook.com/jeremy.phillips.750" target="_blank" rel="noopener">Facebook &mdash; Jeremy Phillips</a> &middot; <a href="https://www.facebook.com/TheNWACarGuy" target="_blank" rel="noopener">Facebook &mdash; NWA Car Guy</a> &middot; <a href="https://www.instagram.com/nwacarguy/" target="_blank" rel="noopener">Instagram &mdash; @nwacarguy</a> &middot; <a href="https://www.youtube.com/@NwaCarGuy" target="_blank" rel="noopener">YouTube &mdash; NwaCarGuy</a></div>
     <div class="legal"><a href="/blog/">Blog</a> &middot; <a href="https://nwacarguy.com/privacy">Privacy Policy</a> &middot; <a href="https://nwacarguy.com/terms">Terms &amp; Conditions</a></div>
     <p class="fine">Pricing, availability, equipment, and mileage should be verified before purchase. Inventory is shared across Lewis Automotive Group stores. This site is operated by Jeremy Phillips as an inventory and lead tool.</p>
   </footer>`;
@@ -1076,6 +1094,22 @@ function notifyLeadText(payload) {
   } catch { /* fire-and-forget */ }
 }
 
+// Fire-and-forget: ask the Worker to text JEREMY that a trade-photo
+// submission just landed (the customer ack above never told him a
+// lead existed — he only found them by opening the Trade Inbox).
+// The Worker re-checks the lead by id against Supabase before
+// sending, and any failure here is silent like notifyLeadText.
+const LEAD_ALERT_URL = 'https://nwa-inventory-importer.jeremyphillips31.workers.dev/lead-alert';
+function notifyLeadAlert(payload) {
+  try {
+    fetch(LEAD_ALERT_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }).catch(() => {});
+  } catch { /* fire-and-forget */ }
+}
+
 function renderTrade() {
   const promise = timingPromise();
   app.innerHTML = `
@@ -1122,6 +1156,7 @@ function renderTrade() {
       <button class="btn-amber" type="submit">Get my trade value</button>
       <a class="btn-ghost" href="#/trade/photos">Add photos of my trade</a>
     </div>
+    ${DEMO_OK ? `<p class="demo-entry full"><a href="?demo=1#/trade/photos">Demo — no camera:</a> walk the photo flow with sample photos and judge the outlines. Preview only — nothing is sent.</p>` : ''}
     <div class="qr-handoff full">
       <img src="/qr-trade.png" alt="QR code — scan to open this trade form on your phone" width="120" height="120" />
       <p><strong>On a computer?</strong> Scan this with your phone to take the trade photos — the camera's on your phone, and good photos get you a firmer number, faster.</p>
@@ -1206,58 +1241,433 @@ async function submitTrade(event) {
 // already have, and the quality gate alone cannot tell a photo of
 // the vehicle from a photo of a screen.
 const SHOTS = [
-  { key: 'vin', label: 'VIN barcode', required: true, outline: 'vin', instruction: "Open the driver door and photograph the VIN barcode sticker on the door frame, inside the frame lines." },
-  { key: 'odometer', label: 'Odometer', required: true, outline: 'dash', instruction: 'Start the vehicle and photograph the dash so the mileage reading is clear.' },
-  { key: 'front', label: 'Front', required: true, outline: 'front', instruction: 'Stand in front of the vehicle and fit the whole front inside the outline.' },
-  { key: 'front34-driver', label: 'Front 3/4 — driver side', required: true, outline: 'three-quarter', instruction: 'Stand at the front driver-side corner, at an angle, and fit the whole vehicle inside the outline.' },
-  { key: 'driver-profile', label: 'Driver side profile', required: true, outline: 'side', instruction: 'Stand square to the driver side and fit the whole side inside the outline.' },
-  { key: 'rear34-driver', label: 'Rear 3/4 — driver side', required: true, outline: 'three-quarter', instruction: 'Stand at the rear driver-side corner, at an angle, and fit the whole vehicle inside the outline.' },
-  { key: 'rear', label: 'Rear', required: true, outline: 'rear', instruction: 'Stand behind the vehicle and fit the whole rear inside the outline.' },
-  { key: 'interior', label: 'Interior', required: true, outline: 'interior', instruction: 'Open the driver door wide and photograph the front seats and dash.' },
-  { key: 'rear34-passenger', label: 'Rear 3/4 — passenger side', required: false, outline: 'three-quarter', instruction: 'Stand at the rear passenger-side corner, at an angle, and fit the whole vehicle inside the outline.' },
-  { key: 'passenger-profile', label: 'Passenger side profile', required: false, outline: 'side', instruction: 'Stand square to the passenger side and fit the whole side inside the outline.' },
-  { key: 'front34-passenger', label: 'Front 3/4 — passenger side', required: false, outline: 'three-quarter', instruction: 'Stand at the front passenger-side corner, at an angle, and fit the whole vehicle inside the outline.' },
-  { key: 'wheel', label: 'Front wheel and tire', required: false, outline: 'wheel', instruction: 'Get close to a front wheel so the tire tread and the wheel fill the frame.' }
+  { key: 'vin', label: 'VIN barcode', required: true, outline: 'vin', instruction: "Open the driver door and find the sticker on the door frame. Step in close and fill the frame with the sticker — the barcode goes inside the amber box." },
+  { key: 'odometer', label: 'Odometer', required: true, outline: 'dash', instruction: 'Sit in the driver seat and start the vehicle so the dash lights up. Hold the phone steady in front of the cluster — the mileage reading goes inside the amber box.' },
+  { key: 'front', label: 'Front', required: true, outline: 'front', instruction: 'Stand square in front of the vehicle, about six steps back, and fit the whole front inside the outline.' },
+  { key: 'front34-driver', label: 'Front 3/4 — driver side', required: true, outline: 'front34', instruction: 'Stand at the front driver-side corner, two steps back, so the front and the driver side both show. Fit the whole vehicle inside the outline.' },
+  { key: 'driver-profile', label: 'Driver side profile', required: true, outline: 'side', instruction: 'Stand square to the driver side and step back until the whole side fits inside the outline — nose to tail.' },
+  { key: 'rear34-driver', label: 'Rear 3/4 — driver side', required: true, outline: 'rear34', instruction: 'Stand at the rear driver-side corner, two steps back, so the back and the driver side both show. Fit the whole vehicle inside the outline.' },
+  { key: 'rear', label: 'Rear', required: true, outline: 'rear', instruction: 'Stand square behind the vehicle, about six steps back, and fit the whole rear inside the outline.' },
+  { key: 'front-seats', label: 'Front seats', required: true, outline: 'seats', instruction: 'Stand at the open driver door and take a picture of the front seats. Fit both front seats inside the frame.' },
+  { key: 'back-seat', label: 'Back seat', required: true, outline: 'seats', instruction: 'Stand at the open left rear door and take a picture of the back seat. Fit the whole back seat inside the frame.' },
+  { key: 'rear34-passenger', label: 'Rear 3/4 — passenger side', required: false, outline: 'rear34', flip: true, instruction: 'Stand at the rear passenger-side corner, two steps back, so the back and the passenger side both show. Fit the whole vehicle inside the outline.' },
+  { key: 'passenger-profile', label: 'Passenger side profile', required: false, outline: 'side', flip: true, instruction: 'Stand square to the passenger side and step back until the whole side fits inside the outline — nose to tail.' },
+  { key: 'front34-passenger', label: 'Front 3/4 — passenger side', required: false, outline: 'front34', flip: true, instruction: 'Stand at the front passenger-side corner, two steps back, so the front and the passenger side both show. Fit the whole vehicle inside the outline.' },
+  { key: 'wheel', label: 'Tire tread — worst tire', required: false, outline: 'tread', instruction: 'Find the tire that is in the worst shape and get in close on its tread. Fill the band with the tread where it meets the ground, so the wear shows.' }
 ];
 const TOTAL_SHOTS = SHOTS.length;
 
-function outlineSVG(type) {
-  const S = 'stroke="#ffffff" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" opacity="0.92"';
-  const F = 'stroke="#f5a300" stroke-width="2.5" fill="none" opacity="0.9"';
-  const frame = `<rect x="14" y="14" width="412" height="212" rx="10" ${F} stroke-dasharray="10 8"/>`;
-  const wheels = `<circle cx="112" cy="168" r="21" ${S}/><circle cx="328" cy="168" r="21" ${S}/>`;
-  const sideBody = `<path d="M28 158 L40 116 Q46 100 74 94 L128 88 Q158 52 214 50 Q272 52 306 86 L376 92 Q406 96 412 116 L416 158" ${S}/><path d="M150 88 Q172 58 212 56 L212 88 Z" ${S}/><path d="M224 56 Q262 58 292 86 L224 88 Z" ${S}/>`;
-  switch (type) {
-    case 'front':
-      return `<svg viewBox="0 0 440 240" role="img" aria-label="Front of vehicle outline">${frame}<path d="M96 196 L104 108 Q106 84 132 78 L308 78 Q334 84 336 108 L344 196" ${S}/><path d="M140 78 L156 118 L284 118 L300 78" ${S}/><rect x="176" y="140" width="88" height="26" rx="4" ${S}/><circle cx="126" cy="140" r="11" ${S}/><circle cx="314" cy="140" r="11" ${S}/><path d="M96 196 L344 196" ${S}/></svg>`;
-    case 'rear':
-      return `<svg viewBox="0 0 440 240" role="img" aria-label="Rear of vehicle outline">${frame}<path d="M96 196 L104 108 Q106 84 132 78 L308 78 Q334 84 336 108 L344 196" ${S}/><path d="M140 78 L152 112 L288 112 L300 78" ${S}/><rect x="118" y="128" width="34" height="14" rx="4" ${S}/><rect x="288" y="128" width="34" height="14" rx="4" ${S}/><rect x="188" y="146" width="64" height="22" rx="4" ${S}/><path d="M96 196 L344 196" ${S}/></svg>`;
-    case 'side':
-      return `<svg viewBox="0 0 440 240" role="img" aria-label="Side profile outline">${frame}${sideBody}${wheels}<path d="M28 158 L416 158" ${S}/></svg>`;
-    case 'three-quarter':
-      return `<svg viewBox="0 0 440 240" role="img" aria-label="Three-quarter view outline">${frame}<path d="M52 162 L66 118 L120 100 L300 92 L368 108 L392 128 L390 162" ${S}/><path d="M120 100 L168 66 L286 64 L300 92" ${S}/><circle cx="118" cy="164" r="20" ${S}/><circle cx="330" cy="164" r="20" ${S}/><path d="M52 162 L390 162" ${S}/><path d="M368 108 L366 162" ${S}/></svg>`;
-    case 'interior':
-      return `<svg viewBox="0 0 440 240" role="img" aria-label="Interior outline">${frame}<rect x="86" y="86" width="86" height="88" rx="14" ${S}/><rect x="96" y="52" width="66" height="36" rx="10" ${S}/><rect x="268" y="86" width="86" height="88" rx="14" ${S}/><rect x="278" y="52" width="66" height="36" rx="10" ${S}/><circle cx="220" cy="120" r="26" ${S}/></svg>`;
-    case 'dash':
-      return `<svg viewBox="0 0 440 240" role="img" aria-label="Dashboard and odometer outline">${frame}<rect x="70" y="60" width="300" height="120" rx="14" ${S}/><circle cx="150" cy="120" r="36" ${S}/><circle cx="292" cy="120" r="36" ${S}/><rect x="196" y="102" width="48" height="20" rx="4" ${F}/></svg>`;
-    case 'vin':
-      return `<svg viewBox="0 0 440 240" role="img" aria-label="VIN barcode frame">${frame}<rect x="96" y="66" width="248" height="108" rx="8" ${S}/><path d="M124 88 v64 M140 88 v64 M152 88 v64 M172 88 v64 M184 88 v64 M204 88 v64 M216 88 v64 M240 88 v64 M252 88 v64 M276 88 v64 M292 88 v64 M316 88 v64" ${S}/></svg>`;
-    case 'wheel':
-      return `<svg viewBox="0 0 440 240" role="img" aria-label="Wheel close-up outline">${frame}<circle cx="220" cy="120" r="82" ${S}/><circle cx="220" cy="120" r="34" ${S}/><path d="M220 38 v164 M138 120 h164 M162 62 l116 116 M278 62 L162 178" ${S}/></svg>`;
-    case 'damage':
-      return `<svg viewBox="0 0 440 240" role="img" aria-label="Damage close-up frame">${frame}<rect x="120" y="56" width="200" height="128" rx="10" ${S} stroke-dasharray="8 7"/><path d="M220 84 l10 22 22 2 -16 16 5 24 -21 -12 -21 12 5 -24 -16 -16 22 -2 Z" ${F}/></svg>`;
-    default:
-      return `<svg viewBox="0 0 440 240" role="img" aria-label="Vehicle outline">${frame}${sideBody}${wheels}</svg>`;
-  }
+/* ==== TRADE OUTLINES (new set) ====
+   Drawn natively on a 480x360 (4:3) canvas — the exact shape of the
+   camera stage — so the overlay is never stretched. Three body styles
+   (truck / suv / car) chosen automatically from the vehicle the
+   customer typed; passenger-side shots are the driver-side drawings
+   mirrored. White stroke over the live camera, amber dashed frame,
+   amber highlight on the one zone each shot is about. The 3/4 views
+   are built on one vanishing point (~y=150, off-frame right) so the
+   front/rear face turns away and the side genuinely recedes. */
+
+/* Overlay art: Jeremy's own master set (2026-12-21) — 48 white-line
+   PNGs in site/public/outlines/{truck,suv,sedan}/, one per shot per
+   body style, passenger sides drawn separately (no mirroring). The
+   amber dashed frame stays as the stage border. OUTLINE_ART below is
+   the retired hand-drawn set, kept only for reference. */
+const OUTLINE_FILES = {
+  'front34|false': b => `01_${b}_front_three_quarter_driver.png`,
+  'front|false': b => `02_${b}_front_straight.png`,
+  'front34|true': b => `03_${b}_front_three_quarter_passenger.png`,
+  'side|false': b => `04_${b}_driver_side_profile.png`,
+  'side|true': b => `05_${b}_passenger_side_profile.png`,
+  'rear34|false': b => `06_${b}_rear_three_quarter_driver.png`,
+  'rear|false': b => `07_${b}_rear_straight.png`,
+  'rear34|true': b => `08_${b}_rear_three_quarter_passenger.png`,
+  'dash|false': b => `11_${b}_odometer_mileage.png`,
+  'vin|false': b => `12_${b}_vin_label.png`,
+  'damage|false': b => `16_${b}_damage_closeup.png`
+};
+
+/* Inline guides (no PNG master): the seat steps use a plain rectangle
+   that matches the camera frame itself, and the tread step uses a
+   horizontal band for a tread close-up. Same treatment as the drawn
+   set — bold white single outline inside the amber dashed frame. */
+function inlineGuideSVG(type, F) {
+  const W = 'stroke="#ffffff" stroke-width="5" fill="none" stroke-linecap="round" stroke-linejoin="round" opacity="0.95"';
+  const shape = type === 'seats'
+    ? `<rect x="42" y="36" width="396" height="288" rx="10" ${W}/>`
+    : `<rect x="30" y="128" width="420" height="104" rx="14" ${W}/>`;
+  return `<svg viewBox="0 0 480 360" preserveAspectRatio="none" aria-hidden="true">${shape}</svg>`;
 }
 
-// The shot outline stretched to fill the live camera stage exactly
-// (the SVGs are drawn on a 440x240 canvas; preserveAspectRatio="none"
-// lets the stage shape them), so the dashed frame the customer lines
-// the vehicle up with is the frame the captured photo is cropped to.
-function overlaySVG(type) {
-  return outlineSVG(type).replace('<svg ', '<svg preserveAspectRatio="none" ');
+function outlineSVG(type, body, flip) {
+  const F = 'stroke="#f5a300" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" opacity="0.95"';
+  const frame = `<svg viewBox="0 0 480 360" preserveAspectRatio="none" aria-hidden="true"><rect x="14" y="14" width="452" height="332" rx="12" ${F} stroke-dasharray="11 9"/></svg>`;
+  if (type === 'seats' || type === 'tread') return `${frame}${inlineGuideSVG(type, F)}`;
+  const folder = body === 'suv' ? 'suv' : body === 'car' ? 'sedan' : 'truck';
+  const pick = OUTLINE_FILES[`${type}|${!!flip}`] || OUTLINE_FILES[`${type}|false`] || OUTLINE_FILES['side|false'];
+  const src = `/outlines/${folder}/${pick(folder)}`;
+  return `${frame}<img class="cam-overlay-img" src="${src}" alt="" draggable="false">`;
 }
+
+function overlaySVG(type, body, flip) {
+  return outlineSVG(type, body, flip);
+}
+
+function _wheel(cx, cy, r, S, T) {
+  return `<circle cx="${cx}" cy="${cy}" r="${r}" ${S}/><circle cx="${cx}" cy="${cy}" r="${Math.round(r * 0.48)}" ${T}/>`;
+}
+function _arch(cx, baseY, rx, ry, S) {
+  return `<path d="M${cx - rx} ${baseY} A${rx} ${ry} 0 0 1 ${cx + rx} ${baseY}" ${S}/>`;
+}
+function _ground(x1, y1, x2, y2, T) {
+  return `<path d="M${x1} ${y1} L${x2} ${y2}" ${T}/>`;
+}
+
+/* ---------------------------------------------------------- side profiles */
+function _sideTruck(S, T, F) {
+  return `
+  <path d="M46 284 L42 240 Q42 216 56 207 L64 194 L174 184 L216 118 Q219 109 230 109 L310 109 Q321 109 323 119 L327 176 L446 176 Q458 176 458 190 L458 268 Q458 288 438 288 L409 288 A37 40 0 0 0 335 288 L153 288 A37 40 0 0 0 79 288 L58 288 Q46 288 46 284 Z" ${S}/>
+  ${_wheel(116, 279, 27, S, T)}${_wheel(372, 279, 27, S, T)}
+  <path d="M224 121 L304 121 L308 172 L208 172 Q204 145 224 121 Z" ${T}/>
+  <path d="M263 121 L265 172" ${T}/>
+  <path d="M265 178 L267 282 M316 178 L318 282" ${T}/>
+  <path d="M238 190 L256 190 M290 190 L308 190" ${T}/>
+  <path d="M202 148 L187 152 L189 167 L204 165 Z" ${T}/>
+  <path d="M48 214 L76 208 L78 226 L50 230 Z" ${T}/>
+  <path d="M445 188 L456 188 L456 224 L445 224 Z" ${T}/>
+  <path d="M330 198 L452 198" ${T}/>
+  <rect x="336" y="206" width="17" height="21" rx="3" ${T}/>
+  <path d="M168 280 L322 280" ${T}/>
+  ${_ground(28, 312, 452, 312, T)}`;
+}
+
+function _sideSUV(S, T, F) {
+  return `
+  <path d="M46 284 L42 238 Q42 218 58 210 L66 196 L158 186 L202 120 Q205 110 216 110 L398 110 Q410 110 414 122 L440 168 Q450 186 450 210 L450 266 Q450 288 430 288 L403 288 A37 40 0 0 0 329 288 L151 288 A37 40 0 0 0 77 288 L58 288 Q46 288 46 284 Z" ${S}/>
+  ${_wheel(114, 279, 27, S, T)}${_wheel(366, 279, 27, S, T)}
+  <path d="M214 122 L392 122 L416 166 L204 168 Q200 142 214 122 Z" ${T}/>
+  <path d="M268 122 L269 168 M322 122 L323 168 M368 122 L372 167" ${T}/>
+  <path d="M268 174 L269 282 M322 174 L323 282" ${T}/>
+  <path d="M240 188 L258 188 M294 188 L312 188" ${T}/>
+  <path d="M198 150 L185 154 L187 168 L202 166 Z" ${T}/>
+  <path d="M48 218 L74 212 L76 230 L50 234 Z" ${T}/>
+  <path d="M436 190 L448 196 L448 218 L434 214 Z" ${T}/>
+  ${_ground(28, 312, 452, 312, T)}`;
+}
+
+function _sideCar(S, T, F) {
+  return `
+  <path d="M44 282 L42 244 Q42 226 58 218 L70 204 L182 190 L240 134 Q246 124 262 123 L322 124 Q336 125 348 138 L398 178 L440 184 Q452 188 452 206 L452 262 Q452 286 432 286 L397 286 A33 34 0 0 0 331 286 L147 286 A33 34 0 0 0 81 286 L52 286 Q44 286 44 282 Z" ${S}/>
+  ${_wheel(114, 280, 24, S, T)}${_wheel(364, 280, 24, S, T)}
+  <path d="M238 142 L318 141 L344 178 L214 180 Q216 158 238 142 Z" ${T}/>
+  <path d="M284 141 L285 179" ${T}/>
+  <path d="M284 184 L285 278" ${T}/>
+  <path d="M256 196 L272 196" ${T}/>
+  <path d="M208 158 L195 162 L197 175 L212 173 Z" ${T}/>
+  <path d="M48 224 L72 219 L74 233 L50 236 Z" ${T}/>
+  <path d="M432 196 L450 200 L450 216 L430 212 Z" ${T}/>
+  ${_ground(28, 310, 452, 310, T)}`;
+}
+
+/* ---------------------------------------------------------- front 3/4 */
+function _front34Truck(S, T, F) {
+  return `
+  <path d="M78 272 L78 128 L185 116 L262 94 L276 48 L368 58 L370 118 L458 128 L452 272 L434 273 A30 28 0 0 0 376 276 L254 284 A38 36 0 0 0 178 286 L185 288 Z" ${S}/>
+  <path d="M158 100 L180 54 L276 48" ${T}/>
+  <path d="M262 94 L276 48 L360 60 L366 112 Z" ${T}/>
+  <path d="M314 55 L315 106" ${T}/>
+  ${_wheel(214, 270, 30, S, T)}${_wheel(404, 266, 24, S, T)}
+  <path d="M98 164 L166 157 L166 208 L98 214 Z" ${T}/>
+  <path d="M100 186 L165 180" ${T}/>
+  <path d="M140 140 L178 136 L178 156 L142 158 Z" ${T}/>
+  <path d="M82 138 L95 139 L95 153 L82 152 Z" ${T}/>
+  <path d="M80 246 L183 258 M80 264 L183 276" ${T}/>
+  <path d="M302 108 L304 258 M364 114 L366 238" ${T}/>
+  <path d="M278 120 L294 121 M332 122 L348 123" ${T}/>
+  <path d="M372 140 L452 148" ${T}/>
+  ${_ground(36, 309, 466, 285, T)}`;
+}
+
+function _front34SUV(S, T, F) {
+  return `
+  <path d="M80 274 L80 132 L184 120 L258 98 L272 52 L366 62 L452 150 L448 270 L428 271 A28 27 0 0 0 374 274 L248 284 A37 35 0 0 0 176 286 L184 288 Z" ${S}/>
+  <path d="M80 132 L156 108 L258 98" ${T}/>
+  <path d="M156 108 L178 56 L272 52" ${T}/>
+  <path d="M258 98 L272 52 L358 64 L362 114 Z" ${T}/>
+  <path d="M312 59 L313 110" ${T}/>
+  ${_wheel(210, 272, 29, S, T)}${_wheel(400, 268, 24, S, T)}
+  <path d="M96 170 L168 163 L168 210 L96 216 Z" ${T}/>
+  <path d="M98 192 L167 186" ${T}/>
+  <path d="M140 146 L178 142 L178 160 L142 162 Z" ${T}/>
+  <path d="M84 152 L96 153 L96 166 L84 165 Z" ${T}/>
+  <path d="M82 242 L182 252" ${T}/>
+  <path d="M314 112 L316 254" ${T}/>
+  <path d="M286 122 L302 123 M332 124 L348 125" ${T}/>
+  ${_ground(36, 309, 466, 289, T)}`;
+}
+
+function _front34Car(S, T, F) {
+  return `
+  <path d="M82 262 L82 168 L182 158 L256 128 L276 84 L352 88 L450 168 L446 262 L424 262 A26 25 0 0 0 374 264 L240 272 A33 32 0 0 0 176 274 L182 276 Z" ${S}/>
+  <path d="M82 168 L160 140 L256 128" ${T}/>
+  <path d="M160 140 L196 90 L276 84" ${T}/>
+  <path d="M256 128 L276 84 L344 92 L356 138 Z" ${T}/>
+  <path d="M314 90 L318 136" ${T}/>
+  ${_wheel(206, 262, 27, S, T)}${_wheel(398, 256, 22, S, T)}
+  <path d="M98 198 L166 192 L166 214 L98 218 Z" ${T}/>
+  <path d="M122 180 L176 174 L178 188 L126 194 Z" ${T}/>
+  <path d="M86 186 L98 187 L98 198 L86 197 Z" ${T}/>
+  <path d="M84 238 L180 246" ${T}/>
+  <path d="M320 140 L322 244" ${T}/>
+  <path d="M292 150 L308 150" ${T}/>
+  <path d="M186 254 L360 247" ${T}/>
+  ${_ground(36, 299, 466, 274, T)}`;
+}
+
+/* ---------------------------------------------------------- rear 3/4 */
+function _rear34Truck(S, T, F) {
+  return `
+  <path d="M76 270 L76 126 L182 114 L338 116 L342 56 L434 60 L452 112 L450 262 L437 264 A27 26 0 0 0 383 266 L252 280 A36 35 0 0 0 180 282 L182 286 Z" ${S}/>
+  <path d="M434 60 L344 54" ${T}/>
+  <path d="M348 60 L428 64 L446 108 L350 110 Z" ${T}/>
+  <path d="M388 62 L390 109" ${T}/>
+  ${_wheel(216, 268, 30, S, T)}${_wheel(410, 264, 23, S, T)}
+  <path d="M158 134 L178 132 L178 192 L158 194 Z" ${T}/>
+  <path d="M80 140 L92 141 L92 190 L80 189 Z" ${T}/>
+  <path d="M104 146 L148 142 L149 152 L105 156 Z" ${T}/>
+  <path d="M78 210 L180 202 M78 240 L180 250" ${T}/>
+  <path d="M190 146 L334 140 M190 190 L334 184" ${T}/>
+  <circle cx="322" cy="152" r="7" ${T}/>
+  <path d="M392 110 L394 248" ${T}/>
+  <path d="M360 124 L376 125 M406 126 L422 127" ${T}/>
+  <path d="M448 102 L461 106 L459 118 L448 116 Z" ${T}/>
+  ${_ground(36, 308, 466, 284, T)}`;
+}
+
+function _rear34SUV(S, T, F) {
+  return `
+  <path d="M76 272 L76 128 L180 116 L204 60 L428 70 L448 118 L446 264 L435 265 A27 26 0 0 0 381 267 L250 280 A36 35 0 0 0 178 282 L180 286 Z" ${S}/>
+  <path d="M428 70 L212 58" ${T}/>
+  <path d="M210 72 L420 80 L440 114 L214 116 Z" ${T}/>
+  <path d="M300 76 L302 114 M362 79 L364 115" ${T}/>
+  ${_wheel(214, 268, 30, S, T)}${_wheel(408, 264, 23, S, T)}
+  <path d="M90 146 L164 138 L164 198 L90 204 Z" ${T}/>
+  <path d="M98 196 L156 190" ${T}/>
+  <path d="M156 214 L174 212 L174 236 L156 238 Z" ${T}/>
+  <path d="M104 218 L146 214" ${T}/>
+  <path d="M78 246 L178 256" ${T}/>
+  <path d="M366 116 L368 246" ${T}/>
+  <path d="M332 124 L348 125 M404 127 L420 128" ${T}/>
+  <path d="M444 108 L457 112 L455 124 L444 122 Z" ${T}/>
+  ${_ground(36, 308, 466, 284, T)}`;
+}
+
+function _rear34Car(S, T, F) {
+  return `
+  <path d="M78 264 L78 150 L178 140 L216 84 L414 92 L446 140 L444 258 L430 259 A26 25 0 0 0 380 261 L244 272 A33 32 0 0 0 178 274 L178 276 Z" ${S}/>
+  <path d="M414 92 L224 82" ${T}/>
+  <path d="M224 92 L406 98 L436 134 L228 132 Z" ${T}/>
+  <path d="M318 95 L320 133" ${T}/>
+  ${_wheel(210, 262, 27, S, T)}${_wheel(404, 256, 22, S, T)}
+  <path d="M92 164 L162 157 L162 200 L92 204 Z" ${T}/>
+  <path d="M154 210 L172 208 L172 228 L154 230 Z" ${T}/>
+  <path d="M104 214 L144 211" ${T}/>
+  <path d="M80 240 L176 248" ${T}/>
+  <path d="M368 134 L370 240" ${T}/>
+  <path d="M340 140 L356 141" ${T}/>
+  <path d="M442 130 L455 134 L453 146 L442 144 Z" ${T}/>
+  ${_ground(36, 299, 466, 274, T)}`;
+}
+
+/* ---------------------------------------------------------- front / rear */
+function _frontTruck(S, T, F) {
+  const lights = [192, 218, 244, 270, 296].map(x => `<rect x="${x}" y="48" width="12" height="7" rx="2" ${F}/>`).join('');
+  return `
+  <rect x="92" y="244" width="32" height="52" rx="9" ${S}/>
+  <rect x="356" y="244" width="32" height="52" rx="9" ${S}/>
+  <path d="M96 296 L100 190 Q102 168 128 162 L146 118 L162 68 Q240 50 318 68 L334 118 L352 162 Q378 168 380 190 L384 296 Z" ${S}/>
+  <path d="M152 114 L168 74 L312 74 L328 114 Z" ${T}/>
+  <path d="M172 176 L308 176 L312 238 L168 238 Z" ${S}/>
+  <path d="M174 196 L310 196 M174 216 L310 216" ${T}/>
+  <path d="M118 178 L164 174 L166 202 L120 204 Z" ${S}/>
+  <path d="M316 174 L362 178 L360 204 L314 202 Z" ${S}/>
+  <rect x="90" y="134" width="25" height="40" rx="6" ${S}/>
+  <rect x="365" y="134" width="25" height="40" rx="6" ${S}/>
+  <path d="M104 258 L376 258" ${T}/>
+  <rect x="146" y="270" width="22" height="12" rx="3" ${T}/>
+  <rect x="312" y="270" width="22" height="12" rx="3" ${T}/>
+  <rect x="214" y="266" width="52" height="22" rx="3" ${T}/>
+  ${lights}
+  ${_ground(64, 312, 416, 312, T)}`;
+}
+
+function _frontSUV(S, T, F) {
+  return `
+  <rect x="94" y="246" width="30" height="48" rx="9" ${S}/>
+  <rect x="356" y="246" width="30" height="48" rx="9" ${S}/>
+  <path d="M98 294 L102 196 Q104 174 128 168 L144 122 L160 72 Q240 54 320 72 L336 122 L352 168 Q376 174 378 196 L382 294 Z" ${S}/>
+  <path d="M154 118 L170 78 L310 78 L326 118 Z" ${T}/>
+  <path d="M186 184 L294 184 L296 230 L184 230 Z" ${S}/>
+  <path d="M188 206 L295 206" ${T}/>
+  <path d="M116 184 L168 178 L170 208 L118 210 Z" ${S}/>
+  <path d="M312 178 L364 184 L362 210 L310 208 Z" ${S}/>
+  <rect x="92" y="138" width="24" height="38" rx="6" ${S}/>
+  <rect x="364" y="138" width="24" height="38" rx="6" ${S}/>
+  <path d="M168 56 L168 68 M312 56 L312 68" ${T}/>
+  <path d="M106 256 L374 256" ${T}/>
+  <rect x="216" y="264" width="48" height="20" rx="3" ${T}/>
+  ${_ground(64, 310, 416, 310, T)}`;
+}
+
+function _frontCar(S, T, F) {
+  return `
+  <rect x="98" y="248" width="30" height="48" rx="9" ${S}/>
+  <rect x="352" y="248" width="30" height="48" rx="9" ${S}/>
+  <path d="M92 292 L98 216 Q100 200 122 196 L150 150 L168 104 Q170 96 182 96 L298 96 Q310 96 312 104 L330 150 L358 196 Q380 200 382 216 L388 292 Z" ${S}/>
+  <path d="M158 146 L176 108 L304 108 L322 146 Z" ${T}/>
+  <path d="M112 208 L168 200 L172 218 L116 224 Z" ${S}/>
+  <path d="M312 200 L368 208 L364 224 L308 218 Z" ${S}/>
+  <path d="M196 214 L284 214 L284 228 L196 228 Z" ${T}/>
+  <rect x="92" y="152" width="23" height="36" rx="6" ${S}/>
+  <rect x="365" y="152" width="23" height="36" rx="6" ${S}/>
+  <path d="M106 256 L374 256" ${T}/>
+  ${_ground(64, 308, 416, 308, T)}`;
+}
+
+function _rearTruck(S, T, F) {
+  return `
+  <rect x="92" y="246" width="32" height="48" rx="9" ${S}/>
+  <rect x="356" y="246" width="32" height="48" rx="9" ${S}/>
+  <path d="M150 120 L156 72 Q157 62 170 62 L310 62 Q323 62 324 72 L330 120" ${S}/>
+  <path d="M156 70 L324 70 L318 118 L162 118 Z" ${T}/>
+  <rect x="227" y="50" width="26" height="9" rx="3" ${F}/>
+  <path d="M102 292 L104 140 Q104 122 126 120 L354 120 Q376 122 376 140 L378 292 Z" ${S}/>
+  <path d="M104 132 L376 132" ${T}/>
+  <rect x="110" y="142" width="17" height="66" rx="4" ${S}/>
+  <rect x="353" y="142" width="17" height="66" rx="4" ${S}/>
+  <rect x="215" y="148" width="50" height="13" rx="4" ${T}/>
+  <path d="M104 190 L376 190 M104 232 L376 232" ${T}/>
+  <path d="M128 262 L352 262 M140 276 L340 276" ${T}/>
+  <rect x="316" y="294" width="24" height="10" rx="5" ${T}/>
+  ${_ground(64, 312, 416, 312, T)}`;
+}
+
+function _rearSUV(S, T, F) {
+  return `
+  <rect x="94" y="248" width="30" height="46" rx="9" ${S}/>
+  <rect x="356" y="248" width="30" height="46" rx="9" ${S}/>
+  <path d="M102 292 L104 128 Q104 108 128 106 L352 106 Q376 108 376 128 L378 292 Z" ${S}/>
+  <path d="M138 122 L342 122 L336 186 L144 186 Z" ${T}/>
+  <path d="M170 178 L310 178" ${T}/>
+  <path d="M110 208 L156 208 L156 226 L110 226 Z" ${S}/>
+  <path d="M324 208 L370 208 L370 226 L324 226 Z" ${S}/>
+  <path d="M214 200 L266 200" ${T}/>
+  <path d="M110 262 L370 262" ${T}/>
+  ${_ground(64, 310, 416, 310, T)}`;
+}
+
+function _rearCar(S, T, F) {
+  return `
+  <rect x="96" y="248" width="30" height="46" rx="9" ${S}/>
+  <rect x="354" y="248" width="30" height="46" rx="9" ${S}/>
+  <path d="M100 290 L102 170 Q103 152 124 148 L160 108 Q164 98 178 98 L302 98 Q316 98 320 108 L356 148 Q377 152 378 170 L380 290 Z" ${S}/>
+  <path d="M170 140 L196 110 L284 110 L310 140 Z" ${T}/>
+  <path d="M102 176 L378 176" ${T}/>
+  <path d="M110 190 L168 190 L168 206 L110 206 Z" ${S}/>
+  <path d="M312 190 L370 190 L370 206 L312 206 Z" ${S}/>
+  <rect x="214" y="222" width="52" height="24" rx="3" ${T}/>
+  <path d="M108 258 L372 258" ${T}/>
+  ${_ground(64, 308, 416, 308, T)}`;
+}
+
+/* ---------------------------------------------------------- close-ups */
+function _dash(S, T, F) {
+  return `
+  <path d="M82 244 L82 156 Q82 108 138 100 L342 100 Q398 108 398 156 L398 244" ${S}/>
+  <path d="M82 156 Q240 106 398 156" ${T}/>
+  <path d="M122 208 A58 58 0 0 1 218 146" ${S}/>
+  <path d="M358 208 A58 58 0 0 0 262 146" ${S}/>
+  <path d="M128 182 L141 186 M141 157 L151 166 M339 157 L329 166 M352 182 L339 186" ${T}/>
+  <rect x="198" y="140" width="84" height="50" rx="6" ${F}/>
+  <path d="M216 202 L264 202 M222 214 L258 214" ${T}/>
+  <path d="M100 330 A168 168 0 0 1 380 330" ${S}/>
+  <rect x="217" y="282" width="46" height="22" rx="9" ${S}/>
+  <path d="M217 293 L158 322 M263 293 L322 322 M240 304 L240 330" ${S}/>`;
+}
+
+function _interior(S, T, F) {
+  return `
+  <path d="M34 20 L92 118" ${S}/>
+  <path d="M92 118 L318 110 L318 146 L150 160" ${S}/>
+  <path d="M150 118 Q186 104 224 114" ${T}/>
+  <rect x="158" y="126" width="28" height="10" rx="3" ${T}/>
+  <rect x="240" y="118" width="48" height="30" rx="4" ${T}/>
+  <path d="M188 150 L182 168" ${T}/>
+  <g transform="rotate(-12 168 208)">
+    <ellipse cx="168" cy="208" rx="37" ry="43" ${S}/>
+    <ellipse cx="168" cy="208" rx="14" ry="16" ${S}/>
+    <path d="M168 224 L168 246 M154 200 L134 190 M182 200 L202 190" ${S}/>
+  </g>
+  <path d="M292 152 L312 220" ${T}/>
+  <path d="M288 172 L320 180 L316 194 L284 186 Z" ${T}/>
+  <rect x="326" y="66" width="64" height="40" rx="12" ${S}/>
+  <path d="M314 110 Q306 178 316 246 L400 246 Q410 178 400 110 Z" ${S}/>
+  <path d="M310 246 L414 246 Q432 248 430 270 Q428 282 412 282 L326 282 Q306 278 310 246 Z" ${S}/>
+  ${_ground(56, 304, 452, 304, T)}`;
+}
+
+function _vin(S, T, F) {
+  const widths = [3, 2, 5, 2, 2, 3, 6, 2, 3, 2, 2, 5, 3, 2, 6, 3, 2, 2, 4, 2, 3, 5, 2, 3, 2, 2, 6, 3, 2, 4, 2, 3, 2, 5, 3, 2, 2, 4, 3, 6, 2, 3];
+  let x = 122;
+  let bars = '';
+  for (const w of widths) { bars += `<path d="M${x} 178 L${x} 226" stroke="#ffffff" stroke-width="${w}" opacity="0.9"/>`; x += w + 4; if (x > 352) break; }
+  return `
+  <rect x="84" y="92" width="312" height="176" rx="10" ${S}/>
+  <path d="M108 122 L236 122 M108 140 L204 140" ${T}/>
+  <rect x="322" y="112" width="44" height="44" rx="4" ${T}/>
+  <path d="M344 112 L344 156 M322 134 L366 134" ${T}/>
+  <rect x="108" y="168" width="264" height="68" rx="6" ${F}/>
+  ${bars}
+  <path d="M108 252 L188 252" ${T}/>`;
+}
+
+function _wheelShot(S, T, F) {
+  let ticks = '';
+  for (let i = 0; i < 12; i++) {
+    const a = (i * 30) * Math.PI / 180;
+    const x1 = 240 + 99 * Math.cos(a), y1 = 180 + 99 * Math.sin(a);
+    const x2 = 240 + 107 * Math.cos(a), y2 = 180 + 107 * Math.sin(a);
+    ticks += `<path d="M${x1.toFixed(1)} ${y1.toFixed(1)} L${x2.toFixed(1)} ${y2.toFixed(1)}" ${T}/>`;
+  }
+  const spokes = [[240, 127], [290, 164], [271, 223], [209, 223], [190, 164]]
+    .map(([x, y]) => `<path d="M240 180 L${x} ${y}" stroke="#ffffff" stroke-width="8" fill="none" stroke-linecap="round" opacity="0.92"/>`).join('');
+  return `
+  <circle cx="240" cy="180" r="106" ${S}/>
+  <circle cx="240" cy="180" r="88" ${T}/>
+  ${ticks}
+  <circle cx="240" cy="180" r="57" ${S}/>
+  ${spokes}
+  <circle cx="240" cy="180" r="15" ${S}/>`;
+}
+
+function _damage(S, T, F) {
+  return `
+  <rect x="140" y="84" width="200" height="192" rx="10" ${S} stroke-dasharray="8 7"/>
+  <path d="M240 138 L252 168 L284 170 L260 190 L268 222 L240 204 L212 222 L220 190 L196 170 L228 168 Z" ${F}/>`;
+}
+
+const OUTLINE_ART = {
+  side: (b, S, T, F) => b === 'suv' ? _sideSUV(S, T, F) : b === 'car' ? _sideCar(S, T, F) : _sideTruck(S, T, F),
+  'front34': (b, S, T, F) => b === 'suv' ? _front34SUV(S, T, F) : b === 'car' ? _front34Car(S, T, F) : _front34Truck(S, T, F),
+  'rear34': (b, S, T, F) => b === 'suv' ? _rear34SUV(S, T, F) : b === 'car' ? _rear34Car(S, T, F) : _rear34Truck(S, T, F),
+  front: (b, S, T, F) => b === 'suv' ? _frontSUV(S, T, F) : b === 'car' ? _frontCar(S, T, F) : _frontTruck(S, T, F),
+  rear: (b, S, T, F) => b === 'suv' ? _rearSUV(S, T, F) : b === 'car' ? _rearCar(S, T, F) : _rearTruck(S, T, F),
+  dash: (b, S, T, F) => _dash(S, T, F),
+  interior: (b, S, T, F) => _interior(S, T, F),
+  vin: (b, S, T, F) => _vin(S, T, F),
+  wheel: (b, S, T, F) => _wheelShot(S, T, F),
+  damage: (b, S, T, F) => _damage(S, T, F)
+};
+/* ==== END TRADE OUTLINES ==== */
 
 let photoState = null;
 
@@ -1303,6 +1713,7 @@ function freshPhotoState() {
   return {
     screen: 'prep', // prep | capture | damage | review | done
     idx: 0,
+    bodyStyle: null, // 'truck' | 'suv' | 'car' once derived from the vehicle text (or picked)
     pending: null, // { analysis, verdict } for the current shot
     results: {}, // shotKey -> { status, blob, thumbUrl, issues, width, height, attempts }
     damage: [], // array of result objects
@@ -1377,16 +1788,14 @@ async function analyzePhoto(blob) {
   else if (mean > 228 || clippedFrac > 0.4) issues.push({ code: 'washed-out', text: 'That photo is washed out. Shade the vehicle, turn off the flash, and retake it.' });
   if (lvar < 30) issues.push({ code: 'blurry', text: 'That photo looks blurry. Hold the phone steady, give the camera a second to focus, and retake it.' });
 
-  // Compressed copy for upload: max dimension 1600, JPEG 0.82.
-  const scale = Math.min(1, 1600 / Math.max(W, H));
-  const bw = Math.round(W * scale);
-  const bh = Math.round(H * scale);
-  const bc = document.createElement('canvas');
-  bc.width = bw; bc.height = bh;
-  bc.getContext('2d').drawImage(img, 0, 0, bw, bh);
-  const outBlob = await new Promise(res => bc.toBlob(res, 'image/jpeg', 0.82));
+  // The stored copy IS the capture: no downscale, no second encode.
+  // Jeremy appraises from these photos, so what uploads is the frame
+  // exactly as captureFrameBlob produced it (native stream size,
+  // JPEG 0.92). The /verify-photo content check gets its own smaller
+  // throwaway copy (see verifyCopyBlob) — that check is a yes/no,
+  // not the record.
   URL.revokeObjectURL(url);
-  return { issues, blob: outBlob, width: W, height: H, thumbUrl: URL.createObjectURL(outBlob) };
+  return { issues, blob, width: W, height: H, thumbUrl: URL.createObjectURL(blob) };
 }
 
 /* ------------------------------------------------------- live camera
@@ -1417,7 +1826,18 @@ async function ensureCamera(video) {
   }
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return false;
   if (!camStarting) {
-    camStarting = navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false })
+    camStarting = navigator.mediaDevices.getUserMedia({
+      // Ask for a real picture, not the browser's default: with no
+      // size named, WebKit hands back a 640x480 stream, and the 4:3
+      // crop in captureFrameBlob then cuts a portrait frame down to
+      // 480x360 — under the quality gate's 640px floor, so EVERY shot
+      // failed "low resolution" no matter how it was taken. `ideal`
+      // (never `exact`, which throws on iOS) lets the browser pick
+      // the nearest supported 4:3 size; captureFrameBlob already
+      // captures at the stream's native videoWidth/videoHeight.
+      video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1440 } },
+      audio: false
+    })
       .then(stream => { camStream = stream; camStarting = null; return stream; })
       .catch(err => { camStarting = null; throw err; });
   }
@@ -1480,6 +1900,27 @@ function blobToBase64(blob) {
   });
 }
 
+// The content check only needs to recognize the subject, and the
+// Worker caps its request body — so it gets a throwaway copy at the
+// size it has always received (max 1600px, JPEG 0.82), while the
+// photo that is stored and uploaded stays the untouched capture.
+// Any failure here falls back to the capture itself.
+async function verifyCopyBlob(blob) {
+  try {
+    const { img, url } = await loadImageFromBlob(blob);
+    const scale = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
+    if (scale >= 1) { URL.revokeObjectURL(url); return blob; }
+    const c = document.createElement('canvas');
+    c.width = Math.round(img.naturalWidth * scale);
+    c.height = Math.round(img.naturalHeight * scale);
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    URL.revokeObjectURL(url);
+    return (await new Promise(res => c.toBlob(res, 'image/jpeg', 0.82))) || blob;
+  } catch {
+    return blob;
+  }
+}
+
 async function verifyShotContent(shotKey, blob) {
   const image = await blobToBase64(blob);
   const res = await fetch(VERIFY_URL, {
@@ -1497,7 +1938,7 @@ async function checkCapturedPhoto(shotKey, blob) {
   const analysis = await analyzePhoto(blob);
   if (analysis.issues.length) return { verdict: 'fail', analysis };
   try {
-    const v = await verifyShotContent(shotKey, analysis.blob);
+    const v = await verifyShotContent(shotKey, await verifyCopyBlob(analysis.blob));
     if (v && v.ok) return { verdict: 'pass', analysis };
     return {
       verdict: 'fail',
@@ -1515,7 +1956,7 @@ async function checkCapturedPhoto(shotKey, blob) {
 // video feed with the outline on top of it, or — when the camera
 // could not open — the explanation and a retry button. There is no
 // other way to supply a photo.
-function cameraStageHTML(outlineType) {
+function cameraStageHTML(shot) {
   if (camError) {
     return `
     <div class="cam-stage cam-stage-error">
@@ -1528,7 +1969,7 @@ function cameraStageHTML(outlineType) {
   return `
     <div class="cam-stage">
       <video id="shot-video" autoplay playsinline muted></video>
-      <div class="cam-overlay">${overlaySVG(outlineType)}</div>
+      <div class="cam-overlay">${overlaySVG(shot.outline, photoState && photoState.bodyStyle, shot.flip)}</div>
     </div>`;
 }
 
@@ -1545,6 +1986,9 @@ function photoTopbarHTML() {
     const shot = SHOTS[s.idx];
     label = shot.label;
     count = `Shot ${s.idx + 1} of ${TOTAL_SHOTS}`;
+  } else if (s.screen === 'bodystyle') {
+    label = 'Your vehicle';
+    count = 'One quick thing';
   } else if (s.screen === 'damage') {
     label = 'Damage close-ups';
     count = 'Almost done';
@@ -1577,6 +2021,7 @@ function renderPhotoApp() {
     (s.screen === 'damage' && s.damagePending && s.damagePending.verdict === 'live');
   if (!liveStage) stopCamera();
   if (s.screen === 'prep') return renderPhotoPrep();
+  if (s.screen === 'bodystyle') return renderPhotoBodyStyle();
   if (s.screen === 'capture') return renderPhotoCapture();
   if (s.screen === 'damage') return renderPhotoDamage();
   if (s.screen === 'review') return renderPhotoReview();
@@ -1614,6 +2059,7 @@ function renderPhotoPrep() {
       ${contactFields}
       <div class="photo-actions">
         <button class="btn-amber" id="pf-start" type="button">Start the photos</button>
+        ${DEMO_OK && !DEMO_ON ? '<a class="btn-ghost" href="?demo=1#/trade/photos" style="text-align:center;">Demo — no camera (judge the outlines)</a>' : ''}
         <a class="btn-ghost" href="#/trade" style="text-align:center;">Back to the trade form</a>
       </div>
       <p style="margin-top:14px;font-size:14px;">Rather not mess with photos? Just bring it by and we'll look at it in person.</p>
@@ -1643,10 +2089,41 @@ function renderPhotoPrep() {
       writeTradeContext({ name: s.contact.name, phone: s.contact.phone, vehicle: s.contact.vehicle, mileage: s.contact.mileage, intent: s.contact.intent || '' });
       s.hasContext = true;
     }
+    // Pick the outline set before the first shot: derive the body
+    // style from the vehicle text; only ask when it can't be told.
+    const derived = photoBodyStyle(s.contact.vehicle);
+    if (derived) {
+      s.bodyStyle = derived;
+      s.screen = 'capture';
+      s.idx = 0;
+    } else {
+      s.screen = 'bodystyle';
+    }
+    renderPhotoApp();
+  });
+}
+
+function renderPhotoBodyStyle() {
+  const s = photoState;
+  app.innerHTML = `
+  <div class="photo-app">
+    ${photoTopbarHTML()}
+    <div class="photo-main">
+      <h2>Quick question — what are we photographing?</h2>
+      <p>The photo guides are shaped for the vehicle, so the outlines line up with what you're standing in front of. Pick the one that matches yours.</p>
+      <div class="bodystyle-grid">
+        <button class="bodystyle-btn" type="button" data-body="truck"><strong>Pickup truck</strong><span>Full-size or midsize, any cab</span></button>
+        <button class="bodystyle-btn" type="button" data-body="suv"><strong>SUV or crossover</strong><span>Enclosed back, hatch or liftgate</span></button>
+        <button class="bodystyle-btn" type="button" data-body="car"><strong>Car</strong><span>Sedan, coupe, hatchback</span></button>
+      </div>
+    </div>
+  </div>`;
+  document.querySelectorAll('[data-body]').forEach(btn => btn.addEventListener('click', () => {
+    s.bodyStyle = btn.getAttribute('data-body');
     s.screen = 'capture';
     s.idx = 0;
     renderPhotoApp();
-  });
+  }));
 }
 
 function renderPhotoCapture() {
@@ -1658,7 +2135,7 @@ function renderPhotoCapture() {
     body = `
       <h2>${esc(shot.label)}</h2>
       <p>${esc(shot.instruction)}</p>
-      ${cameraStageHTML(shot.outline)}
+      ${cameraStageHTML(shot)}
       <div class="photo-actions">
         ${camError ? '' : '<button class="btn-amber" id="shot-capture" type="button">Take photo</button>'}
         ${shot.required ? '' : '<button class="link-btn" id="shot-skip" type="button">Skip this shot</button>'}
@@ -1666,8 +2143,14 @@ function renderPhotoCapture() {
   } else if (pending.verdict === 'checking') {
     body = `
       <h2>${esc(shot.label)}</h2>
-      <p>Checking that photo...</p>
-      <img class="shot-preview" src="${pending.analysis.thumbUrl}" alt="Your ${esc(shot.label)} photo" />`;
+      <img class="shot-preview" src="${pending.analysis.thumbUrl}" alt="Your ${esc(shot.label)} photo" />
+      <div class="photo-checking" role="status">
+        <span class="checking-spinner" aria-hidden="true"></span>
+        <div>
+          <strong>Checking that photo...</strong>
+          <span>Sharpness, light, and that it shows the right thing. Just a few seconds.</span>
+        </div>
+      </div>`;
   } else if (pending.verdict === 'fail') {
     const failAttempts = s.results[shot.key]?.attempts || 0;
     const canUseAnyway = failAttempts >= 2 && !!pending.analysis.blob;
@@ -1783,7 +2266,7 @@ function renderPhotoDamage() {
     if (p.verdict === 'live') {
       pendingBlock = `
         <p>Line the damage up inside the frame and take the photo.</p>
-        ${cameraStageHTML('damage')}
+        ${cameraStageHTML({ outline: 'damage' })}
         <div class="photo-actions">
           ${camError ? '' : '<button class="btn-amber" id="dmg-capture" type="button">Take photo</button>'}
           <button class="link-btn" id="dmg-discard" type="button">Cancel</button>
@@ -1805,7 +2288,15 @@ function renderPhotoDamage() {
           <button class="btn-ghost" id="dmg-retake" type="button">Retake</button>
         </div>`;
     } else {
-      pendingBlock = '<p>Checking that photo...</p>';
+      pendingBlock = `
+        <img class="shot-preview" src="${p.analysis.thumbUrl}" alt="Damage photo, being checked" />
+        <div class="photo-checking" role="status">
+          <span class="checking-spinner" aria-hidden="true"></span>
+          <div>
+            <strong>Checking that photo...</strong>
+            <span>Sharpness, light, and that it shows the right thing. Just a few seconds.</span>
+          </div>
+        </div>`;
     }
   }
   app.innerHTML = `
@@ -1969,6 +2460,10 @@ async function submitPhotos() {
   if (s.consent && s.contact.phone) {
     notifyLeadText({ name: s.contact.name || null, phone: s.contact.phone, vehicle: s.contact.vehicle || '', source: 'trade-photos' });
   }
+  // Alert Jeremy himself — not consent-gated (it is not a customer
+  // text) and scoped to this photo flow only. Carries the lead id so
+  // the Worker can verify the lead really just landed.
+  notifyLeadAlert({ lead_id: leadId, name: s.contact.name || null, phone: s.contact.phone || null, vehicle: s.contact.vehicle || '', photos: uploaded });
   s.submitResult = { captured, uploaded };
   s.screen = 'done';
   renderPhotoApp();
@@ -1997,6 +2492,392 @@ function renderPhotoDone() {
   </div>`;
 }
 
+/* ============================================================ DEMO MODE
+   Preview-only walkthrough of the photo flow: no camera, no AI
+   check, no uploads, no lead, no texts. Sample photos are real
+   gallery photos pulled from three live listings (one truck, one
+   SUV, one sedan) and matched to each shot step by angle; where a
+   gallery has no photo at a step's angle, the closest photo stands
+   in and the screen says so. The copies in site/public/demo/ are
+   self-hosted because dealer-CDN URLs rotate and die. Available only on the overhaul
+   preview host (or with ?demo=1 in the address) — the entry points
+   render only under the same gate, so the demo can never be
+   reached from, or confused with, the production tool. */
+const DEMO_HOST_OK = location.hostname.includes('trade-overhaul-preview');
+const DEMO_PARAMS = new URLSearchParams(location.search);
+const DEMO_OK = DEMO_HOST_OK || DEMO_PARAMS.has('demo');
+const DEMO_ON = DEMO_OK && DEMO_PARAMS.get('demo') === '1';
+
+const DEMO_VEHICLES = {
+  truck: {
+    label: '2018 Ford F-150 XLT', stock: 'JKF11679',
+    notes: {
+      odometer: 'This gallery’s widest dash shot is the closest it has — the cluster is small in the frame; there is no dedicated odometer close-up.',
+      'front34-passenger': 'The angle is right but the truck is a different (red) F-150 — the black truck’s gallery has no front 3/4 from the passenger side.'
+    },
+    shots: {
+      'vin': ['/demo/truck/g34.jpg'],
+      'odometer': ['/demo/truck/g35.jpg'],
+      'front': ['/demo/truck/g31.jpg'],
+      'front34-driver': ['/demo/truck/g20.jpg', '/demo/truck/g31.jpg'],
+      'driver-profile': ['/demo/truck/g25.jpg', '/demo/truck/g30.jpg'],
+      'rear34-driver': ['/demo/truck/g28.jpg'],
+      'rear': ['/demo/truck/g29.jpg', '/demo/truck/g28.jpg'],
+      'front-seats': ['/demo/truck/g37.jpg'],
+      'back-seat': ['/demo/truck/g33.jpg'],
+      'rear34-passenger': ['/demo/truck/g29.jpg'],
+      'passenger-profile': ['/demo/truck/g27.jpg'],
+      'front34-passenger': ['/demo/truck/g24.jpg'],
+      'wheel': ['/demo/truck/g32.jpg'],
+      'damage': ['/demo/truck/g39.jpg']
+    }
+  },
+  suv: {
+    label: '2023 Nissan Rogue S', stock: 'PC931437',
+    notes: {},
+    shots: {
+      'vin': ['/demo/suv/g16.jpg'],
+      'odometer': ['/demo/suv/g18.jpg', '/demo/suv/g19.jpg', '/demo/suv/g10.jpg'],
+      'front': ['/demo/suv/g01.jpg'],
+      'front34-driver': ['/demo/suv/g00.jpg', '/demo/suv/g01.jpg'],
+      'driver-profile': ['/demo/suv/g02.jpg'],
+      'rear34-driver': ['/demo/suv/g03.jpg'],
+      'rear': ['/demo/suv/g04.jpg'],
+      'front-seats': ['/demo/suv/g12.jpg'],
+      'back-seat': ['/demo/suv/g09.jpg'],
+      'rear34-passenger': ['/demo/suv/g04.jpg'],
+      'passenger-profile': ['/demo/suv/g05.jpg'],
+      'front34-passenger': ['/demo/suv/g06.jpg'],
+      'wheel': ['/demo/suv/g07.jpg'],
+      'damage': ['/demo/suv/g08.jpg']
+    }
+  },
+  car: {
+    label: '2024 Hyundai Elantra SEL', stock: 'RU724141',
+    notes: {},
+    shots: {
+      'vin': ['/demo/car/g15.jpg'],
+      'odometer': ['/demo/car/g18.jpg', '/demo/car/g19.jpg', '/demo/car/g10.jpg'],
+      'front': ['/demo/car/g01.jpg'],
+      'front34-driver': ['/demo/car/g00.jpg', '/demo/car/g01.jpg'],
+      'driver-profile': ['/demo/car/g02.jpg'],
+      'rear34-driver': ['/demo/car/g03.jpg'],
+      'rear': ['/demo/car/g04.jpg'],
+      'front-seats': ['/demo/car/g12.jpg'],
+      'back-seat': ['/demo/car/g09.jpg'],
+      'rear34-passenger': ['/demo/car/g04.jpg'],
+      'passenger-profile': ['/demo/car/g05.jpg'],
+      'front34-passenger': ['/demo/car/g06.jpg'],
+      'wheel': ['/demo/car/g07.jpg'],
+      'damage': ['/demo/car/g08.jpg']
+    }
+  }
+};
+
+// Notes shown on steps where no gallery photo truly matches the angle.
+const DEMO_NOTES = {
+  vin: 'No listing gallery includes a door-jamb VIN photo, so a close-up from the same vehicle stands in — judge the outline’s frame, not the picture.',
+  front: 'This gallery carries no straight-on front shot; the front 3/4 is the closest it has.',
+  'rear34-passenger': 'This gallery carries no rear 3/4 from the passenger side; the closest rear angle stands in.',
+  damage: 'Listing galleries don’t include damage photos; a close-up stands in so the frame can be judged.',
+  wheel: 'No listing gallery includes a tread close-up, so the full-wheel photo stands in — judge the tread band’s frame, not the picture.'
+};
+
+let demoState = null;
+
+function freshDemoWalk() {
+  return { idx: 0, used: {}, skipped: {}, alt: {}, damage: false, finished: false };
+}
+
+function freshDemoState() {
+  return {
+    screen: 'prep', // prep | capture | damage | review | done
+    body: 'truck',
+    walks: { truck: freshDemoWalk(), suv: freshDemoWalk(), car: freshDemoWalk() }
+  };
+}
+
+function demoBannerHTML() {
+  return `<div class="demo-banner">DEMO MODE — sample photos, no camera, nothing is sent</div>`;
+}
+
+function demoTopbarHTML() {
+  const s = demoState;
+  const w = s.walks[s.body];
+  let label = 'Trade photos — demo';
+  let count = '';
+  if (s.screen === 'capture') {
+    label = SHOTS[w.idx].label;
+    count = `Shot ${w.idx + 1} of ${TOTAL_SHOTS}`;
+  } else if (s.screen === 'damage') { label = 'Damage close-ups'; count = 'Almost done'; }
+  else if (s.screen === 'review') { label = 'Review'; count = 'Check them over'; }
+  else if (s.screen === 'done') { label = 'Demo complete'; }
+  const progress = s.screen === 'capture' ? (w.idx / TOTAL_SHOTS) * 100
+    : s.screen === 'damage' ? 92
+    : s.screen === 'review' ? 97
+    : s.screen === 'done' ? 100 : 4;
+  return `
+  <div class="photo-topbar">
+    <span class="step-count">${esc(count || label)}</span>
+    <span class="shot-tag demo-tag">DEMO</span>
+  </div>
+  <div class="progress-track"><div class="progress-fill" style="width:${progress}%"></div></div>`;
+}
+
+function demoSwitcherHTML() {
+  const s = demoState;
+  const chip = (b, name, sub) => `<button type="button" class="demo-chip${s.body === b ? ' active' : ''}" data-demo-body="${b}"><strong>${name}</strong><span>${sub}</span></button>`;
+  return `
+  <p class="demo-switch-label">Body style — switch any time to judge that outline set:</p>
+  <div class="demo-switch">
+    ${chip('truck', 'Pickup truck', 'F-150 photos')}
+    ${chip('suv', 'SUV', 'Rogue photos')}
+    ${chip('car', 'Car', 'Elantra photos')}
+  </div>`;
+}
+
+function wireDemoSwitcher() {
+  document.querySelectorAll('[data-demo-body]').forEach(btn => btn.addEventListener('click', () => {
+    const s = demoState;
+    s.body = btn.getAttribute('data-demo-body');
+    if (s.walks[s.body].finished) s.walks[s.body] = freshDemoWalk();
+    if (s.screen === 'review' || s.screen === 'done') s.screen = 'capture';
+    renderDemoApp();
+  }));
+}
+
+function demoNoteFor(body, key) {
+  const v = DEMO_VEHICLES[body];
+  return (v.notes && v.notes[key]) || DEMO_NOTES[key] || '';
+}
+
+function renderDemoApp() {
+  if (!demoState) demoState = freshDemoState();
+  stopCamera();
+  const s = demoState;
+  if (s.screen === 'prep') return renderDemoPrep();
+  if (s.screen === 'capture') return renderDemoCapture();
+  if (s.screen === 'damage') return renderDemoDamage();
+  if (s.screen === 'review') return renderDemoReview();
+  if (s.screen === 'done') return renderDemoDone();
+}
+
+function renderDemoPrep() {
+  const s = demoState;
+  const v = DEMO_VEHICLES[s.body];
+  app.innerHTML = `
+  <div class="photo-app">
+    ${demoBannerHTML()}
+    ${demoTopbarHTML()}
+    <div class="photo-main">
+      <h1>Photograph your trade — demo</h1>
+      <p>This is the real photo flow with the camera swapped out. Each step shows a photo from a real listing — the ${esc(v.label)} (stock ${esc(v.stock)}) — behind the same outline a customer would see, so you can judge how the outlines land. Nothing here is sent anywhere.</p>
+      ${demoSwitcherHTML()}
+      <div class="contact-mini" aria-label="Demo trade info (pre-filled)">
+        <label><span>Your name</span><input value="Demo Driver" disabled /></label>
+        <label><span>Your phone number</span><input value="479-555-0100" disabled /></label>
+        <label><span>Vehicle (year, make, model)</span><input value="${esc(v.label)}" disabled /></label>
+        <label><span>Mileage</span><input value="72,000" disabled /></label>
+      </div>
+      <p style="font-size:14px;">In the real tool this info is asked once, then the camera opens. Here it’s pre-filled with dummy details — no form, no lead, no text.</p>
+      <h2>Before you start</h2>
+      <ul class="prep-list">
+        <li>Wash the vehicle if you can — dirt hides dents.</li>
+        <li>Park in an open, well-lit spot with room to walk all the way around it.</li>
+        <li>Avoid direct sunlight and don't use portrait mode or flash.</li>
+        <li>Don't move the vehicle once you start.</li>
+        <li>Every photo is checked as you take it — if one isn't usable, it will ask you to retake it on the spot. <strong>(That AI check is skipped in this demo and labeled on each step.)</strong></li>
+      </ul>
+      <div class="photo-actions">
+        <button class="btn-amber" id="demo-start" type="button">Start the demo photos</button>
+        <a class="btn-ghost" href="#/trade" style="text-align:center;">Back to the trade form</a>
+      </div>
+    </div>
+  </div>`;
+  wireDemoSwitcher();
+  document.querySelector('#demo-start').addEventListener('click', () => {
+    demoState.screen = 'capture';
+    renderDemoApp();
+  });
+}
+
+function renderDemoCapture() {
+  const s = demoState;
+  const w = s.walks[s.body];
+  const v = DEMO_VEHICLES[s.body];
+  const shot = SHOTS[w.idx];
+  const cands = v.shots[shot.key] || [];
+  const alt = (w.alt[shot.key] || 0) % Math.max(1, cands.length);
+  const url = cands[alt];
+  const note = demoNoteFor(s.body, shot.key);
+  app.innerHTML = `
+  <div class="photo-app">
+    ${demoBannerHTML()}
+    ${demoTopbarHTML()}
+    <div class="photo-main">
+      <h2>${esc(shot.label)}</h2>
+      <p>${esc(shot.instruction)}</p>
+      ${demoSwitcherHTML()}
+      <div class="cam-stage">
+        <img class="demo-sample" src="${url}" alt="Sample photo — ${esc(shot.label)}" />
+        <div class="cam-overlay">${overlaySVG(shot.outline, s.body, shot.flip)}</div>
+        <div class="demo-wm" aria-hidden="true">DEMO</div>
+      </div>
+      <div class="check-note warn">
+        <strong>Demo sample</strong> — ${esc(v.label)} (stock ${esc(v.stock)}), gallery photo ${alt + 1} of ${cands.length} for this angle.
+        ${note ? `<br>${esc(note)}` : ''}
+        <br>In the real tool your camera fills this stage and the photo is checked by AI before you can continue — <strong>that check is skipped in demo</strong>.
+      </div>
+      <div class="photo-actions">
+        <button class="btn-amber" id="demo-use" type="button">Use photo</button>
+        <button class="btn-ghost" id="demo-retake" type="button">Retake${cands.length > 1 ? ' — see another photo' : ''}</button>
+        ${shot.required ? '' : '<button class="link-btn" id="demo-skip" type="button">Skip this shot</button>'}
+        ${w.idx > 0 ? '<button class="link-btn" id="demo-back" type="button">Back to previous shot</button>' : ''}
+      </div>
+    </div>
+  </div>`;
+  wireDemoSwitcher();
+  document.querySelector('#demo-use').addEventListener('click', () => {
+    w.used[shot.key] = url;
+    delete w.skipped[shot.key];
+    if (w.idx + 1 < TOTAL_SHOTS) { w.idx += 1; } else { s.screen = 'damage'; }
+    renderDemoApp();
+  });
+  document.querySelector('#demo-retake').addEventListener('click', () => {
+    w.alt[shot.key] = alt + 1;
+    renderDemoApp();
+  });
+  const skip = document.querySelector('#demo-skip');
+  if (skip) skip.addEventListener('click', () => {
+    w.skipped[shot.key] = true;
+    delete w.used[shot.key];
+    if (w.idx + 1 < TOTAL_SHOTS) { w.idx += 1; } else { s.screen = 'damage'; }
+    renderDemoApp();
+  });
+  const back = document.querySelector('#demo-back');
+  if (back) back.addEventListener('click', () => { w.idx -= 1; renderDemoApp(); });
+}
+
+function renderDemoDamage() {
+  const s = demoState;
+  const v = DEMO_VEHICLES[s.body];
+  const url = (v.shots.damage || [])[0];
+  app.innerHTML = `
+  <div class="photo-app">
+    ${demoBannerHTML()}
+    ${demoTopbarHTML()}
+    <div class="photo-main">
+      <h2>Any damage to show?</h2>
+      <p>Dents, scratches, curb rash, a cracked windshield — close-ups of the flaws get you a number that holds up. Hiding them just moves the surprise to the store. Skip this if there is nothing to show.</p>
+      ${demoSwitcherHTML()}
+      <div class="cam-stage">
+        <img class="demo-sample" src="${url}" alt="Sample photo — damage close-up" />
+        <div class="cam-overlay">${overlaySVG('damage', s.body, false)}</div>
+        <div class="demo-wm" aria-hidden="true">DEMO</div>
+      </div>
+      <div class="check-note warn">
+        <strong>Demo sample</strong> — ${esc(v.label)} (stock ${esc(v.stock)}).
+        <br>${esc(demoNoteFor(s.body, 'damage'))}
+        <br>In the real tool your camera fills this stage and the photo is checked by AI before you can continue — <strong>that check is skipped in demo</strong>.
+      </div>
+      <div class="photo-actions">
+        <button class="btn-amber" id="demo-dmg-use" type="button">Use photo</button>
+        <button class="btn-dark" id="demo-dmg-skip" type="button">No damage photos — review</button>
+      </div>
+    </div>
+  </div>`;
+  wireDemoSwitcher();
+  document.querySelector('#demo-dmg-use').addEventListener('click', () => {
+    s.walks[s.body].damage = true;
+    s.screen = 'review';
+    renderDemoApp();
+  });
+  document.querySelector('#demo-dmg-skip').addEventListener('click', () => {
+    s.screen = 'review';
+    renderDemoApp();
+  });
+}
+
+function renderDemoReview() {
+  const s = demoState;
+  const w = s.walks[s.body];
+  const v = DEMO_VEHICLES[s.body];
+  const items = SHOTS.map((shot, i) => {
+    if (w.used[shot.key]) {
+      return `<div class="review-item">
+        <img src="${w.used[shot.key]}" alt="${esc(shot.label)}" />
+        <div class="r-body"><b>${esc(shot.label)}</b>Sample used<br><button class="link-btn" data-demo-retake="${i}" type="button">Look again</button></div>
+      </div>`;
+    }
+    return `<div class="review-item"><div class="r-body"><b>${esc(shot.label)}</b><span class="missing">${w.skipped[shot.key] ? 'Skipped' : 'No photo'}</span><br><button class="link-btn" data-demo-retake="${i}" type="button">Look at it</button></div></div>`;
+  }).join('');
+  app.innerHTML = `
+  <div class="photo-app">
+    ${demoBannerHTML()}
+    ${demoTopbarHTML()}
+    <div class="photo-main">
+      <h2>Review your photos</h2>
+      <p>Vehicle: ${esc(v.label)} &bull; 72,000 miles (demo details)<br>
+      In the real tool these go to Jeremy with your trade info. <strong>In this demo they go nowhere.</strong></p>
+      <div class="review-grid">${items}</div>
+      ${w.damage ? '<p style="margin-top:6px;">Damage close-ups attached: 1 (demo sample)</p>' : ''}
+      <div class="check-note warn"><strong>Demo:</strong> the real button here says “Send my photos” and sends everything to Jeremy. This one just finishes the demo — no lead, no upload, no text.</div>
+      <div class="photo-actions">
+        <button class="btn-amber" id="demo-finish" type="button">Finish demo</button>
+      </div>
+    </div>
+  </div>`;
+  document.querySelectorAll('[data-demo-retake]').forEach(btn => btn.addEventListener('click', () => {
+    w.idx = Number(btn.dataset.demoRetake);
+    s.screen = 'capture';
+    renderDemoApp();
+  }));
+  document.querySelector('#demo-finish').addEventListener('click', () => {
+    w.finished = true;
+    s.screen = 'done';
+    renderDemoApp();
+  });
+}
+
+function renderDemoDone() {
+  const s = demoState;
+  const names = { truck: 'Pickup truck', suv: 'SUV', car: 'Car' };
+  const rows = ['truck', 'suv', 'car'].map(b => {
+    const w = s.walks[b];
+    const usedCount = Object.keys(w.used).length + (w.damage ? 1 : 0);
+    const skipped = SHOTS.filter(sh => w.skipped[sh.key]).map(sh => sh.label);
+    const state = w.finished
+      ? `walked — ${usedCount} photos used${skipped.length ? `; skipped: ${skipped.join(', ')}` : ''}${w.damage ? '; damage sample used' : ''}`
+      : (usedCount ? `partly walked — ${usedCount} photos used so far` : 'not walked yet');
+    return `<li><strong>${names[b]}</strong> (${esc(DEMO_VEHICLES[b].label)}): ${esc(state)}</li>`;
+  }).join('');
+  const w = s.walks[s.body];
+  const walkedList = SHOTS.filter(sh => w.used[sh.key]).map(sh => esc(sh.label)).join(', ');
+  app.innerHTML = `
+  <div class="photo-app">
+    ${demoBannerHTML()}
+    ${demoTopbarHTML()}
+    <div class="photo-main">
+      <h1>Demo complete.</h1>
+      <p><strong>Nothing was submitted.</strong> No lead was created, no photos were uploaded, and no text was sent — this demo only shows the screens.</p>
+      <h2>What you just walked (${esc(names[s.body])})</h2>
+      <p>${walkedList || 'No shots were used.'}${w.damage ? '<br>Plus the damage close-up step.' : ''}</p>
+      <h2>All three outline sets</h2>
+      <ul class="prep-list">${rows}</ul>
+      ${demoSwitcherHTML()}
+      <div class="photo-actions">
+        <button class="btn-amber" id="demo-again" type="button">Start the demo over</button>
+        <a class="btn-ghost" href="#/trade" style="text-align:center;">Back to the trade form</a>
+      </div>
+    </div>
+  </div>`;
+  wireDemoSwitcher();
+  document.querySelector('#demo-again').addEventListener('click', () => {
+    demoState = freshDemoState();
+    renderDemoApp();
+  });
+}
+
 /* ---------------------------------------------------------------- router */
 function route() {
   const h = location.hash || '#/';
@@ -2011,7 +2892,7 @@ function route() {
     renderVehiclePage(decodeURIComponent(path.slice('#/vehicle/'.length)));
     window.scrollTo(0, 0);
   } else if (path.startsWith('#/trade/photos')) {
-    renderPhotoApp();
+    if (DEMO_ON) { renderDemoApp(); } else { renderPhotoApp(); }
     window.scrollTo(0, 0);
   } else if (path.startsWith('#/reviews')) {
     renderReviews();
