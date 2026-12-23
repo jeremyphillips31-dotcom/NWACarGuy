@@ -710,6 +710,7 @@ ${JSON.stringify(jsonld, null, 2)}
    in the sitemap — including the fallback one — because the files
    ship with every build regardless of the vehicle fetch. */
 const BLOG_PATHS = [
+  '/happy-customers/',
   '/blog/',
   '/blog/negative-equity/',
   '/blog/interest-rate-markup/',
