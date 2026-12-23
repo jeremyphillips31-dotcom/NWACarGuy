@@ -2461,7 +2461,7 @@ async function submitPhotos() {
     captured++;
     const path = `${folder}/${shot.key}.jpg`;
     const flagNote = r.flagged ? ` — FLAGGED: customer sent this photo anyway after it failed the photo check (${(r.issues || []).map(i => i.code).join(', ') || 'check failed'})` : '';
-    const { error } = await supabase.storage.from('trade-photos').upload(path, r.blob, { contentType: 'image/jpeg', upsert: true });
+    const { error } = await supabase.storage.from('trade-photos').upload(path, r.blob, { contentType: 'image/jpeg', upsert: false });
     if (!error) {
       uploaded++;
       lines.push(`${shot.label}: uploaded to trade-photos/${path}${flagNote}`);
