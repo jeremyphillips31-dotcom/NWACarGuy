@@ -1139,6 +1139,7 @@ function renderTrade() {
       <button class="btn-amber" type="submit">Get my trade value</button>
       <a class="btn-ghost" href="#/trade/photos">Add photos of my trade</a>
     </div>
+    ${DEMO_OK ? `<p class="demo-entry full"><a href="?demo=1#/trade/photos">Demo — no camera:</a> walk the photo flow with sample photos and judge the outlines. Preview only — nothing is sent.</p>` : ''}
     <div class="qr-handoff full">
       <img src="/qr-trade.png" alt="QR code — scan to open this trade form on your phone" width="120" height="120" />
       <p><strong>On a computer?</strong> Scan this with your phone to take the trade photos — the camera's on your phone, and good photos get you a firmer number, faster.</p>
@@ -2010,6 +2011,7 @@ function renderPhotoPrep() {
       ${contactFields}
       <div class="photo-actions">
         <button class="btn-amber" id="pf-start" type="button">Start the photos</button>
+        ${DEMO_OK && !DEMO_ON ? '<a class="btn-ghost" href="?demo=1#/trade/photos" style="text-align:center;">Demo — no camera (judge the outlines)</a>' : ''}
         <a class="btn-ghost" href="#/trade" style="text-align:center;">Back to the trade form</a>
       </div>
       <p style="margin-top:14px;font-size:14px;">Rather not mess with photos? Just bring it by and we'll look at it in person.</p>
@@ -2438,6 +2440,388 @@ function renderPhotoDone() {
   </div>`;
 }
 
+/* ============================================================ DEMO MODE
+   Preview-only walkthrough of the photo flow: no camera, no AI
+   check, no uploads, no lead, no texts. Sample photos are real
+   gallery photos pulled from three live listings (one truck, one
+   SUV, one sedan) and matched to each shot step by angle; where a
+   gallery has no photo at a step's angle, the closest photo stands
+   in and the screen says so. The copies in site/public/demo/ are
+   self-hosted because dealer-CDN URLs rotate and die. Available only on the overhaul
+   preview host (or with ?demo=1 in the address) — the entry points
+   render only under the same gate, so the demo can never be
+   reached from, or confused with, the production tool. */
+const DEMO_HOST_OK = location.hostname.includes('trade-overhaul-preview');
+const DEMO_PARAMS = new URLSearchParams(location.search);
+const DEMO_OK = DEMO_HOST_OK || DEMO_PARAMS.has('demo');
+const DEMO_ON = DEMO_OK && DEMO_PARAMS.get('demo') === '1';
+
+const DEMO_VEHICLES = {
+  truck: {
+    label: '2018 Ford F-150 XLT', stock: 'JKF11679',
+    notes: {
+      odometer: 'This gallery’s widest dash shot is the closest it has — the cluster is small in the frame; there is no dedicated odometer close-up.',
+      'front34-passenger': 'The angle is right but the truck is a different (red) F-150 — the black truck’s gallery has no front 3/4 from the passenger side.'
+    },
+    shots: {
+      'vin': ['/demo/truck/g34.jpg'],
+      'odometer': ['/demo/truck/g35.jpg'],
+      'front': ['/demo/truck/g31.jpg'],
+      'front34-driver': ['/demo/truck/g20.jpg', '/demo/truck/g31.jpg'],
+      'driver-profile': ['/demo/truck/g25.jpg', '/demo/truck/g30.jpg'],
+      'rear34-driver': ['/demo/truck/g28.jpg'],
+      'rear': ['/demo/truck/g29.jpg', '/demo/truck/g28.jpg'],
+      'interior': ['/demo/truck/g37.jpg', '/demo/truck/g33.jpg'],
+      'rear34-passenger': ['/demo/truck/g29.jpg'],
+      'passenger-profile': ['/demo/truck/g27.jpg'],
+      'front34-passenger': ['/demo/truck/g24.jpg'],
+      'wheel': ['/demo/truck/g32.jpg'],
+      'damage': ['/demo/truck/g39.jpg']
+    }
+  },
+  suv: {
+    label: '2023 Nissan Rogue S', stock: 'PC931437',
+    notes: {},
+    shots: {
+      'vin': ['/demo/suv/g16.jpg'],
+      'odometer': ['/demo/suv/g18.jpg', '/demo/suv/g19.jpg', '/demo/suv/g10.jpg'],
+      'front': ['/demo/suv/g01.jpg'],
+      'front34-driver': ['/demo/suv/g00.jpg', '/demo/suv/g01.jpg'],
+      'driver-profile': ['/demo/suv/g02.jpg'],
+      'rear34-driver': ['/demo/suv/g03.jpg'],
+      'rear': ['/demo/suv/g04.jpg'],
+      'interior': ['/demo/suv/g12.jpg', '/demo/suv/g09.jpg'],
+      'rear34-passenger': ['/demo/suv/g04.jpg'],
+      'passenger-profile': ['/demo/suv/g05.jpg'],
+      'front34-passenger': ['/demo/suv/g06.jpg'],
+      'wheel': ['/demo/suv/g07.jpg'],
+      'damage': ['/demo/suv/g08.jpg']
+    }
+  },
+  car: {
+    label: '2024 Hyundai Elantra SEL', stock: 'RU724141',
+    notes: {},
+    shots: {
+      'vin': ['/demo/car/g15.jpg'],
+      'odometer': ['/demo/car/g18.jpg', '/demo/car/g19.jpg', '/demo/car/g10.jpg'],
+      'front': ['/demo/car/g01.jpg'],
+      'front34-driver': ['/demo/car/g00.jpg', '/demo/car/g01.jpg'],
+      'driver-profile': ['/demo/car/g02.jpg'],
+      'rear34-driver': ['/demo/car/g03.jpg'],
+      'rear': ['/demo/car/g04.jpg'],
+      'interior': ['/demo/car/g12.jpg', '/demo/car/g09.jpg'],
+      'rear34-passenger': ['/demo/car/g04.jpg'],
+      'passenger-profile': ['/demo/car/g05.jpg'],
+      'front34-passenger': ['/demo/car/g06.jpg'],
+      'wheel': ['/demo/car/g07.jpg'],
+      'damage': ['/demo/car/g08.jpg']
+    }
+  }
+};
+
+// Notes shown on steps where no gallery photo truly matches the angle.
+const DEMO_NOTES = {
+  vin: 'No listing gallery includes a door-jamb VIN photo, so a close-up from the same vehicle stands in — judge the outline’s frame, not the picture.',
+  front: 'This gallery carries no straight-on front shot; the front 3/4 is the closest it has.',
+  'rear34-passenger': 'This gallery carries no rear 3/4 from the passenger side; the closest rear angle stands in.',
+  damage: 'Listing galleries don’t include damage photos; a close-up stands in so the frame can be judged.'
+};
+
+let demoState = null;
+
+function freshDemoWalk() {
+  return { idx: 0, used: {}, skipped: {}, alt: {}, damage: false, finished: false };
+}
+
+function freshDemoState() {
+  return {
+    screen: 'prep', // prep | capture | damage | review | done
+    body: 'truck',
+    walks: { truck: freshDemoWalk(), suv: freshDemoWalk(), car: freshDemoWalk() }
+  };
+}
+
+function demoBannerHTML() {
+  return `<div class="demo-banner">DEMO MODE — sample photos, no camera, nothing is sent</div>`;
+}
+
+function demoTopbarHTML() {
+  const s = demoState;
+  const w = s.walks[s.body];
+  let label = 'Trade photos — demo';
+  let count = '';
+  if (s.screen === 'capture') {
+    label = SHOTS[w.idx].label;
+    count = `Shot ${w.idx + 1} of ${TOTAL_SHOTS}`;
+  } else if (s.screen === 'damage') { label = 'Damage close-ups'; count = 'Almost done'; }
+  else if (s.screen === 'review') { label = 'Review'; count = 'Check them over'; }
+  else if (s.screen === 'done') { label = 'Demo complete'; }
+  const progress = s.screen === 'capture' ? (w.idx / TOTAL_SHOTS) * 100
+    : s.screen === 'damage' ? 92
+    : s.screen === 'review' ? 97
+    : s.screen === 'done' ? 100 : 4;
+  return `
+  <div class="photo-topbar">
+    <span class="step-count">${esc(count || label)}</span>
+    <span class="shot-tag demo-tag">DEMO</span>
+  </div>
+  <div class="progress-track"><div class="progress-fill" style="width:${progress}%"></div></div>`;
+}
+
+function demoSwitcherHTML() {
+  const s = demoState;
+  const chip = (b, name, sub) => `<button type="button" class="demo-chip${s.body === b ? ' active' : ''}" data-demo-body="${b}"><strong>${name}</strong><span>${sub}</span></button>`;
+  return `
+  <p class="demo-switch-label">Body style — switch any time to judge that outline set:</p>
+  <div class="demo-switch">
+    ${chip('truck', 'Pickup truck', 'F-150 photos')}
+    ${chip('suv', 'SUV', 'Rogue photos')}
+    ${chip('car', 'Car', 'Elantra photos')}
+  </div>`;
+}
+
+function wireDemoSwitcher() {
+  document.querySelectorAll('[data-demo-body]').forEach(btn => btn.addEventListener('click', () => {
+    const s = demoState;
+    s.body = btn.getAttribute('data-demo-body');
+    if (s.walks[s.body].finished) s.walks[s.body] = freshDemoWalk();
+    if (s.screen === 'review' || s.screen === 'done') s.screen = 'capture';
+    renderDemoApp();
+  }));
+}
+
+function demoNoteFor(body, key) {
+  const v = DEMO_VEHICLES[body];
+  return (v.notes && v.notes[key]) || DEMO_NOTES[key] || '';
+}
+
+function renderDemoApp() {
+  if (!demoState) demoState = freshDemoState();
+  stopCamera();
+  const s = demoState;
+  if (s.screen === 'prep') return renderDemoPrep();
+  if (s.screen === 'capture') return renderDemoCapture();
+  if (s.screen === 'damage') return renderDemoDamage();
+  if (s.screen === 'review') return renderDemoReview();
+  if (s.screen === 'done') return renderDemoDone();
+}
+
+function renderDemoPrep() {
+  const s = demoState;
+  const v = DEMO_VEHICLES[s.body];
+  app.innerHTML = `
+  <div class="photo-app">
+    ${demoBannerHTML()}
+    ${demoTopbarHTML()}
+    <div class="photo-main">
+      <h1>Photograph your trade — demo</h1>
+      <p>This is the real photo flow with the camera swapped out. Each step shows a photo from a real listing — the ${esc(v.label)} (stock ${esc(v.stock)}) — behind the same outline a customer would see, so you can judge how the outlines land. Nothing here is sent anywhere.</p>
+      ${demoSwitcherHTML()}
+      <div class="contact-mini" aria-label="Demo trade info (pre-filled)">
+        <label><span>Your name</span><input value="Demo Driver" disabled /></label>
+        <label><span>Your phone number</span><input value="479-555-0100" disabled /></label>
+        <label><span>Vehicle (year, make, model)</span><input value="${esc(v.label)}" disabled /></label>
+        <label><span>Mileage</span><input value="72,000" disabled /></label>
+      </div>
+      <p style="font-size:14px;">In the real tool this info is asked once, then the camera opens. Here it’s pre-filled with dummy details — no form, no lead, no text.</p>
+      <h2>Before you start</h2>
+      <ul class="prep-list">
+        <li>Wash the vehicle if you can — dirt hides dents.</li>
+        <li>Park in an open, well-lit spot with room to walk all the way around it.</li>
+        <li>Avoid direct sunlight and don't use portrait mode or flash.</li>
+        <li>Don't move the vehicle once you start.</li>
+        <li>Every photo is checked as you take it — if one isn't usable, it will ask you to retake it on the spot. <strong>(That AI check is skipped in this demo and labeled on each step.)</strong></li>
+      </ul>
+      <div class="photo-actions">
+        <button class="btn-amber" id="demo-start" type="button">Start the demo photos</button>
+        <a class="btn-ghost" href="#/trade" style="text-align:center;">Back to the trade form</a>
+      </div>
+    </div>
+  </div>`;
+  wireDemoSwitcher();
+  document.querySelector('#demo-start').addEventListener('click', () => {
+    demoState.screen = 'capture';
+    renderDemoApp();
+  });
+}
+
+function renderDemoCapture() {
+  const s = demoState;
+  const w = s.walks[s.body];
+  const v = DEMO_VEHICLES[s.body];
+  const shot = SHOTS[w.idx];
+  const cands = v.shots[shot.key] || [];
+  const alt = (w.alt[shot.key] || 0) % Math.max(1, cands.length);
+  const url = cands[alt];
+  const note = demoNoteFor(s.body, shot.key);
+  app.innerHTML = `
+  <div class="photo-app">
+    ${demoBannerHTML()}
+    ${demoTopbarHTML()}
+    <div class="photo-main">
+      <h2>${esc(shot.label)}</h2>
+      <p>${esc(shot.instruction)}</p>
+      ${demoSwitcherHTML()}
+      <div class="cam-stage">
+        <img class="demo-sample" src="${url}" alt="Sample photo — ${esc(shot.label)}" />
+        <div class="cam-overlay">${overlaySVG(shot.outline, s.body, shot.flip)}</div>
+        <div class="demo-wm" aria-hidden="true">DEMO</div>
+      </div>
+      <div class="check-note warn">
+        <strong>Demo sample</strong> — ${esc(v.label)} (stock ${esc(v.stock)}), gallery photo ${alt + 1} of ${cands.length} for this angle.
+        ${note ? `<br>${esc(note)}` : ''}
+        <br>In the real tool your camera fills this stage and the photo is checked by AI before you can continue — <strong>that check is skipped in demo</strong>.
+      </div>
+      <div class="photo-actions">
+        <button class="btn-amber" id="demo-use" type="button">Use photo</button>
+        <button class="btn-ghost" id="demo-retake" type="button">Retake${cands.length > 1 ? ' — see another photo' : ''}</button>
+        ${shot.required ? '' : '<button class="link-btn" id="demo-skip" type="button">Skip this shot</button>'}
+        ${w.idx > 0 ? '<button class="link-btn" id="demo-back" type="button">Back to previous shot</button>' : ''}
+      </div>
+    </div>
+  </div>`;
+  wireDemoSwitcher();
+  document.querySelector('#demo-use').addEventListener('click', () => {
+    w.used[shot.key] = url;
+    delete w.skipped[shot.key];
+    if (w.idx + 1 < TOTAL_SHOTS) { w.idx += 1; } else { s.screen = 'damage'; }
+    renderDemoApp();
+  });
+  document.querySelector('#demo-retake').addEventListener('click', () => {
+    w.alt[shot.key] = alt + 1;
+    renderDemoApp();
+  });
+  const skip = document.querySelector('#demo-skip');
+  if (skip) skip.addEventListener('click', () => {
+    w.skipped[shot.key] = true;
+    delete w.used[shot.key];
+    if (w.idx + 1 < TOTAL_SHOTS) { w.idx += 1; } else { s.screen = 'damage'; }
+    renderDemoApp();
+  });
+  const back = document.querySelector('#demo-back');
+  if (back) back.addEventListener('click', () => { w.idx -= 1; renderDemoApp(); });
+}
+
+function renderDemoDamage() {
+  const s = demoState;
+  const v = DEMO_VEHICLES[s.body];
+  const url = (v.shots.damage || [])[0];
+  app.innerHTML = `
+  <div class="photo-app">
+    ${demoBannerHTML()}
+    ${demoTopbarHTML()}
+    <div class="photo-main">
+      <h2>Any damage to show?</h2>
+      <p>Dents, scratches, curb rash, a cracked windshield — close-ups of the flaws get you a number that holds up. Hiding them just moves the surprise to the store. Skip this if there is nothing to show.</p>
+      ${demoSwitcherHTML()}
+      <div class="cam-stage">
+        <img class="demo-sample" src="${url}" alt="Sample photo — damage close-up" />
+        <div class="cam-overlay">${overlaySVG('damage', s.body, false)}</div>
+        <div class="demo-wm" aria-hidden="true">DEMO</div>
+      </div>
+      <div class="check-note warn">
+        <strong>Demo sample</strong> — ${esc(v.label)} (stock ${esc(v.stock)}).
+        <br>${esc(demoNoteFor(s.body, 'damage'))}
+        <br>In the real tool your camera fills this stage and the photo is checked by AI before you can continue — <strong>that check is skipped in demo</strong>.
+      </div>
+      <div class="photo-actions">
+        <button class="btn-amber" id="demo-dmg-use" type="button">Use photo</button>
+        <button class="btn-dark" id="demo-dmg-skip" type="button">No damage photos — review</button>
+      </div>
+    </div>
+  </div>`;
+  wireDemoSwitcher();
+  document.querySelector('#demo-dmg-use').addEventListener('click', () => {
+    s.walks[s.body].damage = true;
+    s.screen = 'review';
+    renderDemoApp();
+  });
+  document.querySelector('#demo-dmg-skip').addEventListener('click', () => {
+    s.screen = 'review';
+    renderDemoApp();
+  });
+}
+
+function renderDemoReview() {
+  const s = demoState;
+  const w = s.walks[s.body];
+  const v = DEMO_VEHICLES[s.body];
+  const items = SHOTS.map((shot, i) => {
+    if (w.used[shot.key]) {
+      return `<div class="review-item">
+        <img src="${w.used[shot.key]}" alt="${esc(shot.label)}" />
+        <div class="r-body"><b>${esc(shot.label)}</b>Sample used<br><button class="link-btn" data-demo-retake="${i}" type="button">Look again</button></div>
+      </div>`;
+    }
+    return `<div class="review-item"><div class="r-body"><b>${esc(shot.label)}</b><span class="missing">${w.skipped[shot.key] ? 'Skipped' : 'No photo'}</span><br><button class="link-btn" data-demo-retake="${i}" type="button">Look at it</button></div></div>`;
+  }).join('');
+  app.innerHTML = `
+  <div class="photo-app">
+    ${demoBannerHTML()}
+    ${demoTopbarHTML()}
+    <div class="photo-main">
+      <h2>Review your photos</h2>
+      <p>Vehicle: ${esc(v.label)} &bull; 72,000 miles (demo details)<br>
+      In the real tool these go to Jeremy with your trade info. <strong>In this demo they go nowhere.</strong></p>
+      <div class="review-grid">${items}</div>
+      ${w.damage ? '<p style="margin-top:6px;">Damage close-ups attached: 1 (demo sample)</p>' : ''}
+      <div class="check-note warn"><strong>Demo:</strong> the real button here says “Send my photos” and sends everything to Jeremy. This one just finishes the demo — no lead, no upload, no text.</div>
+      <div class="photo-actions">
+        <button class="btn-amber" id="demo-finish" type="button">Finish demo</button>
+      </div>
+    </div>
+  </div>`;
+  document.querySelectorAll('[data-demo-retake]').forEach(btn => btn.addEventListener('click', () => {
+    w.idx = Number(btn.dataset.demoRetake);
+    s.screen = 'capture';
+    renderDemoApp();
+  }));
+  document.querySelector('#demo-finish').addEventListener('click', () => {
+    w.finished = true;
+    s.screen = 'done';
+    renderDemoApp();
+  });
+}
+
+function renderDemoDone() {
+  const s = demoState;
+  const names = { truck: 'Pickup truck', suv: 'SUV', car: 'Car' };
+  const rows = ['truck', 'suv', 'car'].map(b => {
+    const w = s.walks[b];
+    const usedCount = Object.keys(w.used).length + (w.damage ? 1 : 0);
+    const skipped = SHOTS.filter(sh => w.skipped[sh.key]).map(sh => sh.label);
+    const state = w.finished
+      ? `walked — ${usedCount} photos used${skipped.length ? `; skipped: ${skipped.join(', ')}` : ''}${w.damage ? '; damage sample used' : ''}`
+      : (usedCount ? `partly walked — ${usedCount} photos used so far` : 'not walked yet');
+    return `<li><strong>${names[b]}</strong> (${esc(DEMO_VEHICLES[b].label)}): ${esc(state)}</li>`;
+  }).join('');
+  const w = s.walks[s.body];
+  const walkedList = SHOTS.filter(sh => w.used[sh.key]).map(sh => esc(sh.label)).join(', ');
+  app.innerHTML = `
+  <div class="photo-app">
+    ${demoBannerHTML()}
+    ${demoTopbarHTML()}
+    <div class="photo-main">
+      <h1>Demo complete.</h1>
+      <p><strong>Nothing was submitted.</strong> No lead was created, no photos were uploaded, and no text was sent — this demo only shows the screens.</p>
+      <h2>What you just walked (${esc(names[s.body])})</h2>
+      <p>${walkedList || 'No shots were used.'}${w.damage ? '<br>Plus the damage close-up step.' : ''}</p>
+      <h2>All three outline sets</h2>
+      <ul class="prep-list">${rows}</ul>
+      ${demoSwitcherHTML()}
+      <div class="photo-actions">
+        <button class="btn-amber" id="demo-again" type="button">Start the demo over</button>
+        <a class="btn-ghost" href="#/trade" style="text-align:center;">Back to the trade form</a>
+      </div>
+    </div>
+  </div>`;
+  wireDemoSwitcher();
+  document.querySelector('#demo-again').addEventListener('click', () => {
+    demoState = freshDemoState();
+    renderDemoApp();
+  });
+}
+
 /* ---------------------------------------------------------------- router */
 function route() {
   const h = location.hash || '#/';
@@ -2452,7 +2836,7 @@ function route() {
     renderVehiclePage(decodeURIComponent(path.slice('#/vehicle/'.length)));
     window.scrollTo(0, 0);
   } else if (path.startsWith('#/trade/photos')) {
-    renderPhotoApp();
+    if (DEMO_ON) { renderDemoApp(); } else { renderPhotoApp(); }
     window.scrollTo(0, 0);
   } else if (path.startsWith('#/reviews')) {
     renderReviews();
