@@ -1231,11 +1231,12 @@ const SHOTS = [
   { key: 'driver-profile', label: 'Driver side profile', required: true, outline: 'side', instruction: 'Stand square to the driver side and step back until the whole side fits inside the outline — nose to tail.' },
   { key: 'rear34-driver', label: 'Rear 3/4 — driver side', required: true, outline: 'rear34', instruction: 'Stand at the rear driver-side corner, two steps back, so the back and the driver side both show. Fit the whole vehicle inside the outline.' },
   { key: 'rear', label: 'Rear', required: true, outline: 'rear', instruction: 'Stand square behind the vehicle, about six steps back, and fit the whole rear inside the outline.' },
-  { key: 'interior', label: 'Interior', required: true, outline: 'interior', instruction: 'Open the driver door wide and stand beside it, pointing the camera across the front seat and dash. Fit the seat, steering wheel, and dash inside the frame.' },
+  { key: 'front-seats', label: 'Front seats', required: true, outline: 'seats', instruction: 'Stand at the open driver door and take a picture of the front seats. Fit both front seats inside the frame.' },
+  { key: 'back-seat', label: 'Back seat', required: true, outline: 'seats', instruction: 'Stand at the open left rear door and take a picture of the back seat. Fit the whole back seat inside the frame.' },
   { key: 'rear34-passenger', label: 'Rear 3/4 — passenger side', required: false, outline: 'rear34', flip: true, instruction: 'Stand at the rear passenger-side corner, two steps back, so the back and the passenger side both show. Fit the whole vehicle inside the outline.' },
   { key: 'passenger-profile', label: 'Passenger side profile', required: false, outline: 'side', flip: true, instruction: 'Stand square to the passenger side and step back until the whole side fits inside the outline — nose to tail.' },
   { key: 'front34-passenger', label: 'Front 3/4 — passenger side', required: false, outline: 'front34', flip: true, instruction: 'Stand at the front passenger-side corner, two steps back, so the front and the passenger side both show. Fit the whole vehicle inside the outline.' },
-  { key: 'wheel', label: 'Front wheel and tire', required: false, outline: 'wheel', instruction: 'Step in close to a front wheel and fill the frame with the tire, inside the circle.' }
+  { key: 'wheel', label: 'Tire tread — worst tire', required: false, outline: 'tread', instruction: 'Find the tire that is in the worst shape and get in close on its tread. Fill the band with the tread where it meets the ground, so the wear shows.' }
 ];
 const TOTAL_SHOTS = SHOTS.length;
 
@@ -1263,19 +1264,30 @@ const OUTLINE_FILES = {
   'rear34|false': b => `06_${b}_rear_three_quarter_driver.png`,
   'rear|false': b => `07_${b}_rear_straight.png`,
   'rear34|true': b => `08_${b}_rear_three_quarter_passenger.png`,
-  'interior|false': b => `09_${b}_front_interior.png`,
   'dash|false': b => `11_${b}_odometer_mileage.png`,
   'vin|false': b => `12_${b}_vin_label.png`,
-  'wheel|false': b => `14_${b}_tires_wheels.png`,
   'damage|false': b => `16_${b}_damage_closeup.png`
 };
 
+/* Inline guides (no PNG master): the seat steps use a plain rectangle
+   that matches the camera frame itself, and the tread step uses a
+   horizontal band for a tread close-up. Same treatment as the drawn
+   set — bold white single outline inside the amber dashed frame. */
+function inlineGuideSVG(type, F) {
+  const W = 'stroke="#ffffff" stroke-width="5" fill="none" stroke-linecap="round" stroke-linejoin="round" opacity="0.95"';
+  const shape = type === 'seats'
+    ? `<rect x="42" y="36" width="396" height="288" rx="10" ${W}/>`
+    : `<rect x="30" y="128" width="420" height="104" rx="14" ${W}/>`;
+  return `<svg viewBox="0 0 480 360" preserveAspectRatio="none" aria-hidden="true">${shape}</svg>`;
+}
+
 function outlineSVG(type, body, flip) {
+  const F = 'stroke="#f5a300" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" opacity="0.95"';
+  const frame = `<svg viewBox="0 0 480 360" preserveAspectRatio="none" aria-hidden="true"><rect x="14" y="14" width="452" height="332" rx="12" ${F} stroke-dasharray="11 9"/></svg>`;
+  if (type === 'seats' || type === 'tread') return `${frame}${inlineGuideSVG(type, F)}`;
   const folder = body === 'suv' ? 'suv' : body === 'car' ? 'sedan' : 'truck';
   const pick = OUTLINE_FILES[`${type}|${!!flip}`] || OUTLINE_FILES[`${type}|false`] || OUTLINE_FILES['side|false'];
   const src = `/outlines/${folder}/${pick(folder)}`;
-  const F = 'stroke="#f5a300" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round" opacity="0.95"';
-  const frame = `<svg viewBox="0 0 480 360" preserveAspectRatio="none" aria-hidden="true"><rect x="14" y="14" width="452" height="332" rx="12" ${F} stroke-dasharray="11 9"/></svg>`;
   return `${frame}<img class="cam-overlay-img" src="${src}" alt="" draggable="false">`;
 }
 
@@ -2471,7 +2483,8 @@ const DEMO_VEHICLES = {
       'driver-profile': ['/demo/truck/g25.jpg', '/demo/truck/g30.jpg'],
       'rear34-driver': ['/demo/truck/g28.jpg'],
       'rear': ['/demo/truck/g29.jpg', '/demo/truck/g28.jpg'],
-      'interior': ['/demo/truck/g37.jpg', '/demo/truck/g33.jpg'],
+      'front-seats': ['/demo/truck/g37.jpg'],
+      'back-seat': ['/demo/truck/g33.jpg'],
       'rear34-passenger': ['/demo/truck/g29.jpg'],
       'passenger-profile': ['/demo/truck/g27.jpg'],
       'front34-passenger': ['/demo/truck/g24.jpg'],
@@ -2490,7 +2503,8 @@ const DEMO_VEHICLES = {
       'driver-profile': ['/demo/suv/g02.jpg'],
       'rear34-driver': ['/demo/suv/g03.jpg'],
       'rear': ['/demo/suv/g04.jpg'],
-      'interior': ['/demo/suv/g12.jpg', '/demo/suv/g09.jpg'],
+      'front-seats': ['/demo/suv/g12.jpg'],
+      'back-seat': ['/demo/suv/g09.jpg'],
       'rear34-passenger': ['/demo/suv/g04.jpg'],
       'passenger-profile': ['/demo/suv/g05.jpg'],
       'front34-passenger': ['/demo/suv/g06.jpg'],
@@ -2509,7 +2523,8 @@ const DEMO_VEHICLES = {
       'driver-profile': ['/demo/car/g02.jpg'],
       'rear34-driver': ['/demo/car/g03.jpg'],
       'rear': ['/demo/car/g04.jpg'],
-      'interior': ['/demo/car/g12.jpg', '/demo/car/g09.jpg'],
+      'front-seats': ['/demo/car/g12.jpg'],
+      'back-seat': ['/demo/car/g09.jpg'],
       'rear34-passenger': ['/demo/car/g04.jpg'],
       'passenger-profile': ['/demo/car/g05.jpg'],
       'front34-passenger': ['/demo/car/g06.jpg'],
@@ -2524,7 +2539,8 @@ const DEMO_NOTES = {
   vin: 'No listing gallery includes a door-jamb VIN photo, so a close-up from the same vehicle stands in — judge the outline’s frame, not the picture.',
   front: 'This gallery carries no straight-on front shot; the front 3/4 is the closest it has.',
   'rear34-passenger': 'This gallery carries no rear 3/4 from the passenger side; the closest rear angle stands in.',
-  damage: 'Listing galleries don’t include damage photos; a close-up stands in so the frame can be judged.'
+  damage: 'Listing galleries don’t include damage photos; a close-up stands in so the frame can be judged.',
+  wheel: 'No listing gallery includes a tread close-up, so the full-wheel photo stands in — judge the tread band’s frame, not the picture.'
 };
 
 let demoState = null;
