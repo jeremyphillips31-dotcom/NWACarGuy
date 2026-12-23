@@ -369,6 +369,7 @@ function trackingScript(v, pagePath, supabaseUrl, anonKey) {
       } catch (e) { /* Tracking is best-effort only. */ }
     }
     trackEvent('vehicle_view');
+    document.addEventListener('nwa-tour-start', function () { trackEvent('tour_start'); });
     document.addEventListener('click', function (event) {
       try {
         var target = event.target;
@@ -545,6 +546,105 @@ function renderVehiclePage(v, all, cssHref, supabaseUrl, anonKey) {
     })();
     </script>`;
 
+  /* Virtual Walkaround (UX preview, 2026-12-22): a step-through
+     player over the vehicle's EXISTING gallery photos — same URLs,
+     no new assets. Ordering is rule-based only: the gallery's own
+     feed sequence, untouched. Captions are conservative — the first
+     photo is the feed's front 3/4 hero shot and the second is
+     another exterior angle on this feed, so those two get stage
+     labels; every other photo gets a neutral "Photo i of N" rather
+     than a guessed label. Galleries under 6 photos get NO tour
+     block (the static gallery already shows everything; a 3-photo
+     "tour" would be a slideshow of the same thumbs). Vanilla JS,
+     client-side only. */
+  const WA_MIN_PHOTOS = 6;
+  const walkaround = photos.length >= WA_MIN_PHOTOS ? `
+    <section class="walkaround" id="walkaround">
+      <h2>Virtual Walkaround</h2>
+      <p class="wa-intro">Take the tour — every photo of this vehicle, in the order the gallery runs. Press play and let it walk you around, or tap the photo: right side for the next one, left side to go back.</p>
+      <div class="wa-stage" id="wa-stage" tabindex="0" role="button" aria-label="Virtual walkaround viewer. Activate the Next and Back buttons, tap the photo, or use the arrow keys to move through the photos.">
+        <img id="wa-img" src="${esc(photos[0])}" alt="${esc(title)} — walkaround photo 1 of ${photos.length}" />
+        <div class="wa-caption" id="wa-caption"></div>
+        <div class="wa-progress"><span id="wa-bar"></span></div>
+      </div>
+      <div class="wa-controls">
+        <button type="button" class="btn-ghost" id="wa-prev">&larr; Back</button>
+        <button type="button" class="btn-amber" id="wa-play">Play</button>
+        <button type="button" class="btn-ghost" id="wa-next">Next &rarr;</button>
+      </div>
+    </section>
+    <script>
+    (function () {
+      var stage = document.getElementById('wa-stage');
+      if (!stage) return;
+      var PHOTOS = ${JSON.stringify(photos)};
+      var LABELS = ${JSON.stringify(photos.map((_, i) => i === 0 ? 'Front 3/4 view' : i === 1 ? 'Exterior view' : ''))};
+      var img = document.getElementById('wa-img');
+      var cap = document.getElementById('wa-caption');
+      var bar = document.getElementById('wa-bar');
+      var playBtn = document.getElementById('wa-play');
+      var idx = 0, timer = null, started = false;
+      var reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      function caption(i) {
+        var base = 'Photo ' + (i + 1) + ' of ' + PHOTOS.length;
+        return LABELS[i] ? LABELS[i] + ' · ' + base : base;
+      }
+      function show(i, animate) {
+        idx = (i + PHOTOS.length) % PHOTOS.length;
+        img.style.opacity = '0';
+        setTimeout(function () {
+          img.src = PHOTOS[idx];
+          img.alt = ${JSON.stringify(`${title} — walkaround photo `)} + (idx + 1) + ' of ' + PHOTOS.length;
+          img.classList.remove('wa-kb-a', 'wa-kb-b');
+          if (animate && !reduceMotion) {
+            void img.offsetWidth;
+            img.classList.add(idx % 2 ? 'wa-kb-b' : 'wa-kb-a');
+          }
+          img.style.opacity = '1';
+        }, animate ? 160 : 0);
+        cap.textContent = caption(idx);
+        bar.style.width = ((idx + 1) / PHOTOS.length * 100) + '%';
+        var next = new Image();
+        next.src = PHOTOS[(idx + 1) % PHOTOS.length];
+      }
+      function start() {
+        if (timer) return;
+        timer = setInterval(function () { show(idx + 1, true); }, 3500);
+        playBtn.textContent = 'Pause';
+        if (!started) {
+          started = true;
+          try { document.dispatchEvent(new Event('nwa-tour-start')); } catch (e) {}
+        }
+      }
+      function stop() {
+        if (timer) { clearInterval(timer); timer = null; }
+        playBtn.textContent = 'Play';
+      }
+      playBtn.addEventListener('click', function () { timer ? stop() : start(); });
+      document.getElementById('wa-next').addEventListener('click', function () { stop(); show(idx + 1, true); });
+      document.getElementById('wa-prev').addEventListener('click', function () { stop(); show(idx - 1, true); });
+      stage.addEventListener('click', function (event) {
+        var rect = stage.getBoundingClientRect();
+        var x = (event.clientX - rect.left) / rect.width;
+        stop();
+        show(idx + (x < 0.5 ? -1 : 1), true);
+      });
+      stage.addEventListener('keydown', function (event) {
+        if (event.key === 'ArrowRight') { stop(); show(idx + 1, true); }
+        if (event.key === 'ArrowLeft') { stop(); show(idx - 1, true); }
+      });
+      document.addEventListener('visibilitychange', function () { if (document.hidden) stop(); });
+      show(0, false);
+      if (!reduceMotion && 'IntersectionObserver' in window) {
+        var seen = false;
+        var io = new IntersectionObserver(function (entries) {
+          if (!seen && entries[0].isIntersecting) { seen = true; start(); io.disconnect(); }
+        }, { threshold: 0.35 });
+        io.observe(stage);
+      }
+    })();
+    </script>` : '';
+
   const gallery = photos.length
     ? `<img class="gallery-main" src="${esc(photos[0])}" alt="${esc(title)}" />
         ${photos.length > 1 ? `<div class="thumbs-static">${photos.slice(1).map(u => `<img src="${esc(u)}" alt="${esc(title)}" loading="lazy" />`).join('')}</div>` : ''}`
@@ -618,6 +718,27 @@ ${JSON.stringify(jsonld, null, 2)}
       .est-disclaimer { font-size: 14.5px; line-height: 1.55; margin: 16px 0 14px; }
       .est-source { font-size: 12px; color: var(--muted); line-height: 1.5; margin: 14px 0 0; }
       @media (max-width: 640px) { .est-grid { grid-template-columns: 1fr; } }
+      /* Virtual Walkaround player: 4:3 stage (matches the gallery's
+         framing), Ken Burns drift on the photo while it sits, a
+         caption chip and a thin progress bar. Motion is disabled
+         for visitors who prefer reduced motion (CSS + the script
+         also skips autoplay there). */
+      .walkaround { margin-top: 28px; }
+      .walkaround h2 { margin: 0 0 6px; font-size: 22px; }
+      .wa-intro { margin: 0 0 14px; color: var(--muted); font-size: 14.5px; line-height: 1.5; }
+      .wa-stage { position: relative; aspect-ratio: 4 / 3; overflow: hidden; border-radius: var(--radius, 14px); background: var(--bg-soft); cursor: pointer; }
+      .wa-stage:focus-visible { outline: 3px solid var(--gold); outline-offset: 2px; }
+      .wa-stage img { width: 100%; height: 100%; object-fit: cover; display: block; transition: opacity .16s ease; }
+      .wa-stage img.wa-kb-a { animation: wa-kb-a 6s ease-out forwards; }
+      .wa-stage img.wa-kb-b { animation: wa-kb-b 6s ease-out forwards; }
+      @keyframes wa-kb-a { from { transform: scale(1) translate(0, 0); } to { transform: scale(1.12) translate(-1.5%, -1.5%); } }
+      @keyframes wa-kb-b { from { transform: scale(1.12) translate(1.5%, 1%); } to { transform: scale(1) translate(0, 0); } }
+      @media (prefers-reduced-motion: reduce) { .wa-stage img { animation: none !important; } }
+      .wa-caption { position: absolute; left: 12px; bottom: 14px; background: rgba(20, 22, 26, .82); color: #fff; font-size: 13px; font-weight: 700; padding: 6px 12px; border-radius: 999px; pointer-events: none; }
+      .wa-progress { position: absolute; left: 0; right: 0; bottom: 0; height: 4px; background: rgba(255, 255, 255, .25); }
+      .wa-progress span { display: block; height: 100%; width: 0; background: var(--gold); transition: width .3s ease; }
+      .wa-controls { display: flex; gap: 10px; margin-top: 12px; flex-wrap: wrap; }
+      .wa-controls .btn-amber, .wa-controls .btn-ghost { flex: 1; text-align: center; }
       /* Sticky mobile action bar (UX preview, 2026-12-22): fixed to the
          bottom of the screen on phones only — desktop keeps the header
          call button and the intent row, so the bar is display:none
@@ -657,6 +778,7 @@ ${JSON.stringify(jsonld, null, 2)}
         <p class="static-note">Shopping on the live site? <a href="/#/vehicle/${encodeURIComponent(appKey(v) || key)}">Open this vehicle in the full NWA Car Guy inventory</a> — or <a href="/#/inventory">browse everything on the ground</a>.</p>
       </div>
     </section>
+    ${walkaround}
     ${estimator}
     ${feats.length ? `
     <section class="features-block">
