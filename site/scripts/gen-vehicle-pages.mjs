@@ -795,6 +795,7 @@ ${JSON.stringify(jsonld, null, 2)}
           <a class="btn-dark" href="sms:${PHONE_DIGITS}?body=${walkBody}">Request a Walkaround Video</a>
           <a class="btn-dark" href="/trade">Value My Trade</a>
           ${sticker ? `<a class="btn-dark" href="${sticker}" target="_blank" rel="noopener" data-track-event="sticker_view">View window sticker</a>` : ''}
+          <a class="btn-dark" href="https://m.me/jeremy.phillips.750" target="_blank" rel="noopener" data-track-event="messenger_click">Message me on Facebook</a>
           <a class="btn-ghost" href="tel:${PHONE_DIGITS}">Call ${PHONE}</a>
         </div>
         ${rows.length ? `<div class="spec-grid">${rows.map(([label, val]) => `<div class="spec"><b>${esc(label)}</b><span>${esc(val)}</span></div>`).join('')}</div>` : ''}

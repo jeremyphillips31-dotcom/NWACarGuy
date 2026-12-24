@@ -744,6 +744,7 @@ function renderHome() {
       <p>I'm a salesperson at Springdale Ford — and I can shop the inventory of every Lewis Automotive store for you, all on one site, with my number on every vehicle. No call center, no lead form that vanishes into a system. You get me.</p>
       <div class="cta-row">
         <a class="text" href="${smsHref}">Text me: ${PHONE}</a>
+        <a class="browse" href="https://m.me/jeremy.phillips.750" target="_blank" rel="noopener" data-track-event="messenger_click">Message me on Facebook</a>
         <a class="browse" href="#/inventory" id="browse-btn">Browse inventory</a>
       </div>
       <div class="sig">Jeremy Phillips &bull; Springdale Ford &bull; Northwest Arkansas</div>
@@ -1063,6 +1064,7 @@ function paintVehiclePage() {
           <a class="btn-dark" href="${smsHref}?body=${walkBody}" data-stock="${esc(v.stock_number || '')}" data-vin="${esc(v.vin || '')}" data-title="${esc(title)}">Request a Walkaround Video</a>
           <a class="btn-dark" href="#/trade">Value My Trade</a>
           ${sticker ? `<a class="btn-dark" href="${sticker}" target="_blank" rel="noopener" data-track-event="sticker_view" data-stock="${esc(v.stock_number || '')}" data-vin="${esc(v.vin || '')}" data-title="${esc(title)}">View window sticker</a>` : ''}
+          <a class="btn-dark" href="https://m.me/jeremy.phillips.750" target="_blank" rel="noopener" data-track-event="messenger_click" data-stock="${esc(v.stock_number || '')}" data-vin="${esc(v.vin || '')}" data-title="${esc(title)}">Message me on Facebook</a>
           <a class="btn-dark" href="${smsHref}?body=${smsBody}" data-stock="${esc(v.stock_number || '')}" data-vin="${esc(v.vin || '')}" data-title="${esc(title)}">Text Jeremy about this vehicle</a>
           <a class="btn-ghost" href="${telHref}" data-stock="${esc(v.stock_number || '')}" data-vin="${esc(v.vin || '')}" data-title="${esc(title)}">Call ${PHONE}</a>
         </div>
