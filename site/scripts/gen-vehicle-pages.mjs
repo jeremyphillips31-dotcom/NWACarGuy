@@ -365,18 +365,91 @@ function featureList(v) {
   return Array.isArray(v.features) ? v.features.filter(x => typeof x === 'string') : [];
 }
 
+/* Similar vehicles (re-ranked 2026-12-24, round-2 audit find: a
+   $6,844 Freestyle was "similar to" an $87,034 Lightning and an
+   $83,208 F-350, because the old score only counted make/model and
+   then sorted by price DESC). A similar vehicle is first of all a
+   similar BUDGET: rank by (1) price proximity to the subject —
+   closest absolute difference first, unpriced vehicles last;
+   (2) same body class; (3) same model, then same make; (4) same
+   effective condition. Candidates stay inside the subject's bucket
+   (the existing pool), so condition ties are rare but ranked.
+   Mirrors similarVehicles() in site/src/main.js — keep in sync. */
 function similarVehicles(v, all) {
   const bucket = bucketOf(v);
-  const score = x => ((x.make || '').toLowerCase() === (v.make || '').toLowerCase() ? 1 : 0)
-    + ((x.model || '').toLowerCase() === (v.model || '').toLowerCase() ? 2 : 0);
+  const vp = effPrice(v);
+  const vBody = bodyStyle(v);
+  const vMake = (v.make || '').toLowerCase();
+  const vModel = (v.model || '').toLowerCase();
+  const vCond = (v.condition || '').toLowerCase();
+  const rankKey = x => {
+    const p = effPrice(x);
+    const priceRank = vp == null
+      ? (p == null ? 1 : 0)
+      : (p == null ? 1e12 : Math.abs(p - vp));
+    const bodyRank = bodyStyle(x) === vBody ? 0 : 1;
+    const famRank = (vModel && (x.model || '').toLowerCase() === vModel) ? 0
+      : (vMake && (x.make || '').toLowerCase() === vMake) ? 1 : 2;
+    const condRank = (x.condition || '').toLowerCase() === vCond ? 0 : 1;
+    return [priceRank, bodyRank, famRank, condRank];
+  };
   return all
     .filter(x => x !== v && bucketOf(x) === bucket && vehicleKey(x))
-    .sort((a, b) => score(b) - score(a) || Number(b.price || 0) - Number(a.price || 0))
+    .sort((a, b) => {
+      const ka = rankKey(a);
+      const kb = rankKey(b);
+      for (let i = 0; i < ka.length; i++) {
+        if (ka[i] !== kb[i]) return ka[i] - kb[i];
+      }
+      return 0;
+    })
     .slice(0, 4);
 }
 
+/* Title dedupe (2026-12-24): the feed sometimes repeats a word
+   back-to-back in the composed title — model "Ranger" + trim
+   "Ranger 4X4 C/C" rendered "2027 Ford Ranger Ranger 4X4 C/C", and
+   "ProMaster Promaster" carried both casings of the same word.
+   Collapse immediately-repeated word tokens (case-insensitive);
+   non-adjacent repeats and everything else pass through untouched.
+   Mirrors dedupeTitle() in site/src/main.js — keep in sync. */
+function dedupeTitle(str) {
+  if (str == null) return str;
+  const toks = String(str).split(/(\s+)/);
+  const out = [];
+  let prev = null;
+  for (const t of toks) {
+    if (t.trim()) {
+      const low = t.toLowerCase();
+      if (prev === low) { out.pop(); continue; }
+      prev = low;
+    }
+    out.push(t);
+  }
+  return out.join('');
+}
+
+/* Vehicles whose displayed title the dedupe actually changed —
+   counted once per vehicle (vehicleTitle runs several times per
+   page) and logged by main() so the fix's reach is on the record. */
+const dedupedTitleKeys = new Set();
+
+const UPDATED_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+function formatUpdatedLabel(iso) {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  return `${UPDATED_MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}, ${d.getUTCFullYear()}`;
+}
+
 function vehicleTitle(v) {
-  return decodeEntities(`${v.year || ''} ${v.make || ''} ${v.model || ''} ${v.trim || ''}`.trim());
+  const raw = decodeEntities(`${v.year || ''} ${v.make || ''} ${v.model || ''} ${v.trim || ''}`.trim());
+  const clean = dedupeTitle(raw);
+  if (clean !== raw) {
+    const k = vehicleKey(v);
+    if (k) dedupedTitleKeys.add(k);
+  }
+  return clean;
 }
 
 function photoFallbackHTML(extraClass) {
@@ -1017,24 +1090,24 @@ const SECTION_DEFS = [
     path: '/ford/',
     heading: 'New Ford',
     title: 'New Ford Vehicles for Sale in Northwest Arkansas | NWA Car Guy',
-    description: 'New Ford trucks and SUVs for sale in Northwest Arkansas — F-150, Super Duty, Bronco, Explorer and more, with the real online price on every vehicle. Call or text Jeremy at 479-409-7545.',
-    intro: 'Every new Ford on the ground at the Lewis stores I sell from, with the real online price on every card. Tap a vehicle for photos, specs and details — or call or text me and I\'ll have it pulled up and ready.'
+    description: 'New Ford trucks and SUVs for sale in Northwest Arkansas — F-150, Super Duty, Bronco, Explorer and more, with the real online price wherever it is posted. Call or text Jeremy at 479-409-7545.',
+    intro: 'Every new Ford on the ground at the Lewis stores I sell from, with the real online price wherever it\'s posted — and where it isn\'t, call or text me and I\'ll give it to you straight. Tap a vehicle for photos, specs and details — or call or text me and I\'ll have it pulled up and ready.'
   },
   {
     bucket: 'newcdjr',
     path: '/cdjr/',
     heading: 'New Chrysler, Dodge, Jeep & Ram',
     title: 'New Ram, Jeep, Dodge & Chrysler Vehicles for Sale in Northwest Arkansas | NWA Car Guy',
-    description: 'New Ram trucks, Jeeps, Dodges and Chryslers for sale in Northwest Arkansas, with the real online price on every vehicle. Call or text Jeremy at 479-409-7545.',
-    intro: 'Every new Ram, Jeep, Dodge and Chrysler on the ground at the Lewis stores I sell from, with the real online price on every card. Tap a vehicle for photos, specs and details — or call or text me and I\'ll have it pulled up and ready.'
+    description: 'New Ram trucks, Jeeps, Dodges and Chryslers for sale in Northwest Arkansas, with the real online price wherever it is posted. Call or text Jeremy at 479-409-7545.',
+    intro: 'Every new Ram, Jeep, Dodge and Chrysler on the ground at the Lewis stores I sell from, with the real online price wherever it\'s posted — and where it isn\'t, call or text me and I\'ll give it to you straight. Tap a vehicle for photos, specs and details — or call or text me and I\'ll have it pulled up and ready.'
   },
   {
     bucket: 'used',
     path: '/used/',
     heading: 'Used Vehicles',
     title: 'Used Cars, Trucks & SUVs for Sale in Northwest Arkansas | NWA Car Guy',
-    description: 'Used cars, trucks and SUVs for sale in Northwest Arkansas, with the real online price and mileage on every vehicle. Call or text Jeremy at 479-409-7545.',
-    intro: 'Every used car, truck and SUV on the ground at the Lewis stores I sell from, with the real online price and the mileage on every card. Tap a vehicle for photos, specs and details — or call or text me and I\'ll have it pulled up and ready.'
+    description: 'Used cars, trucks and SUVs for sale in Northwest Arkansas, with the real online price and mileage wherever they are posted. Call or text Jeremy at 479-409-7545.',
+    intro: 'Every used car, truck and SUV on the ground at the Lewis stores I sell from, with the real online price and the mileage wherever they\'re posted — and where they aren\'t, call or text me and I\'ll give it to you straight. Tap a vehicle for photos, specs and details — or call or text me and I\'ll have it pulled up and ready.'
   }
 ];
 
@@ -1167,6 +1240,15 @@ function sectionFilterScript(total) {
     var sortSel = document.getElementById('sf-sort');
     var match = document.getElementById('sf-match');
     var more = document.getElementById('sf-more');
+    var toggle = document.getElementById('sf-toggle');
+    var region = document.getElementById('sf-region');
+    var toggleCount = document.getElementById('sf-count');
+    if (toggle && region) {
+      toggle.addEventListener('click', function () {
+        var open = region.classList.toggle('open');
+        toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+      });
+    }
     var BATCH = 60;
     var shown = BATCH;
     cards.forEach(function (c, i) { c.setAttribute('data-idx', String(i)); });
@@ -1205,6 +1287,15 @@ function sectionFilterScript(total) {
       var remaining = vis.length - shown;
       more.hidden = remaining <= 0;
       if (remaining > 0) more.textContent = 'Show more vehicles (' + remaining + ' more)';
+      if (toggleCount) {
+        var active = 0;
+        if ((q.value || '').trim()) active++;
+        if (bodySel.value) active++;
+        if (maxPriceSel.value) active++;
+        if (maxMilesSel.value) active++;
+        if (sortSel.value !== 'best') active++;
+        toggleCount.textContent = active ? ' (' + active + ' on)' : '';
+      }
     }
     q.addEventListener('input', function () { apply(true); });
     [bodySel, maxPriceSel, maxMilesSel, sortSel].forEach(function (el) { el.addEventListener('change', function () { apply(true); }); });
@@ -1214,12 +1305,14 @@ function sectionFilterScript(total) {
   </script>`;
 }
 
-function renderSectionPage(def, list, cssHref, supabaseUrl, anonKey) {
+function renderSectionPage(def, list, cssHref, supabaseUrl, anonKey, updatedLabel) {
   const canonical = `${ORIGIN}${def.path}`;
   const cards = list.length
     ? list.map(sectionCard).join('')
     : '<p class="empty">Nothing on the ground in this section right now — call or text me and I\'ll tell you what\'s coming in.</p>';
   const filterBar = list.length ? `
+    <button class="sf-toggle" id="sf-toggle" type="button" aria-expanded="false" aria-controls="sf-region">Filters<span class="sf-count" id="sf-count"></span></button>
+    <div class="sf-region" id="sf-region">
     <div class="sf-bar">
       <input id="sf-q" type="text" placeholder="Search these vehicles — &quot;F-150&quot;, &quot;Lariat&quot;, stock #..." aria-label="Search these vehicles" />
       <select id="sf-body" aria-label="Body style">
@@ -1254,7 +1347,8 @@ function renderSectionPage(def, list, cssHref, supabaseUrl, anonKey) {
         <option value="year-desc">Year: newest first</option>
       </select>
     </div>
-    <p class="sf-match" id="sf-match" hidden></p>` : '';
+    <p class="sf-match" id="sf-match" hidden></p>
+    </div>` : '';
   const jsonld = {
     '@context': 'https://schema.org',
     '@type': 'ItemList',
@@ -1311,6 +1405,19 @@ ${JSON.stringify(jsonld, null, 2)}
          the button visible with a stale count after filtering —
          found in live tap-testing 2026-12-24. */
       .sf-more[hidden] { display: none; }
+      .inv-updated { max-width: 1080px; margin: 4px auto 0; padding: 0 20px; font-size: 13px; color: var(--muted); }
+      /* Mobile filter collapse (round-2 audit: at phone width the
+         filter bar pushed the first vehicle card below the fold).
+         The toggle only exists at <=700px; on desktop the region is
+         always open and the button never renders. */
+      .sf-toggle { display: none; }
+      @media (max-width: 700px) {
+        .sf-toggle { display: block; max-width: none; width: calc(100% - 40px); margin: 16px 20px 0; font: inherit; font-size: 15px; font-weight: 700; color: var(--ink); background: #fff; border: 1px solid var(--line); border-radius: 999px; padding: 11px 18px; cursor: pointer; text-align: left; }
+        .sf-toggle .sf-count { color: var(--gold-dark); font-weight: 700; }
+        .sf-region { display: none; }
+        .sf-region.open { display: block; }
+        .sf-bar { margin-top: 12px; }
+      }
     </style>
   </head>
   <body>
@@ -1318,6 +1425,7 @@ ${JSON.stringify(jsonld, null, 2)}
   <main>
     <h2 class="section">${esc(def.heading)}</h2>
     <p class="count-line">${list.length} vehicle${list.length === 1 ? '' : 's'} on the ground</p>
+    ${updatedLabel ? `<p class="inv-updated">Inventory updated ${esc(updatedLabel)}</p>` : ''}
     <p class="section-intro">${esc(def.intro)}</p>
     ${filterBar}
     <section class="grid" id="sf-grid">${cards}
@@ -1474,13 +1582,18 @@ async function main() {
   // vehicles that got their own page are listed, so every card link
   // resolves. Written after the per-bucket rm above, in this run.
   const keyed = vehicles.filter(v => vehicleKey(v));
+  // "Inventory updated" stamp: the freshest updated_at across the
+  // whole fetched fleet, formatted for shoppers ("Dec 24, 2026").
+  const freshest = vehicles.reduce((m, v) => (v.updated_at && String(v.updated_at) > m ? String(v.updated_at) : m), '');
+  const updatedLabel = formatUpdatedLabel(freshest);
   for (const def of SECTION_DEFS) {
     const list = keyed.filter(v => bucketOf(v) === def.bucket).sort(bestFirstCompare);
     const dir = path.join(DIST, BUCKET_PREFIX[def.bucket]);
     await fs.mkdir(dir, { recursive: true });
-    await fs.writeFile(path.join(dir, 'index.html'), renderSectionPage(def, list, cssHref, supabaseUrl, anonKey));
+    await fs.writeFile(path.join(dir, 'index.html'), renderSectionPage(def, list, cssHref, supabaseUrl, anonKey, updatedLabel));
     console.log(`[gen-vehicle-pages] Section ${def.path}: ${list.length} vehicles listed.`);
   }
+  if (dedupedTitleKeys.size) console.log(`[gen-vehicle-pages] Title dedupe: ${dedupedTitleKeys.size} vehicle titles had a repeated word collapsed.`);
 
   await fs.writeFile(path.join(DIST, 'sitemap.xml'), sitemapXML(entries));
   console.log(`[gen-vehicle-pages] Wrote ${written} vehicle pages and a sitemap with ${entries.length + 4 + BLOG_PATHS.length + SECTION_DEFS.length} URLs.`);

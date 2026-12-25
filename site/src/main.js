@@ -340,6 +340,26 @@ function capsFix(str) {
   }).join('');
 }
 
+/* Title dedupe (2026-12-24): collapse immediately-repeated word
+   tokens in composed titles ("Ranger Ranger", "ProMaster
+   Promaster"), case-insensitive. Mirrors dedupeTitle() in
+   site/scripts/gen-vehicle-pages.mjs — keep in sync. */
+function dedupeTitle(str) {
+  if (str == null) return str;
+  const toks = String(str).split(/(\s+)/);
+  const out = [];
+  let prev = null;
+  for (const t of toks) {
+    if (t.trim()) {
+      const low = t.toLowerCase();
+      if (prev === low) { out.pop(); continue; }
+      prev = low;
+    }
+    out.push(t);
+  }
+  return out.join('');
+}
+
 function normalizeVehicle(v) {
   v.condition = effCondition(v);
   if (mpgSuppressed(v)) { v.mpg_city = null; v.mpg_hwy = null; }
@@ -585,7 +605,7 @@ function cardNoun(v) {
 }
 
 function vehicleCardHTML(v) {
-  const title = decodeEntities(`${v.year || ''} ${v.make || ''} ${v.model || ''} ${v.trim || ''}`.trim());
+  const title = dedupeTitle(decodeEntities(`${v.year || ''} ${v.make || ''} ${v.model || ''} ${v.trim || ''}`.trim()));
   const metaBits = [
     (v.condition || '').toUpperCase(),
     v.mileage ? milesFmt(v.mileage) : '',
@@ -789,11 +809,26 @@ function syncFilterURL() {
   } catch { /* replaceState can throw in odd embedding contexts; the savedState snapshot still restores the view. */ }
 }
 
+/* "Inventory updated" stamp: the freshest updated_at across the
+   loaded fleet, formatted for shoppers ("Dec 24, 2026"). Mirrors
+   formatUpdatedLabel() in the static generator. */
+const UPDATED_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+function inventoryUpdatedLabel() {
+  let freshest = '';
+  for (const v of inv.vehicles) {
+    if (v.updated_at && String(v.updated_at) > freshest) freshest = String(v.updated_at);
+  }
+  if (!freshest) return null;
+  const d = new Date(freshest);
+  if (Number.isNaN(d.getTime())) return null;
+  return `${UPDATED_MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}, ${d.getUTCFullYear()}`;
+}
+
 function applyFilters() {
   const f = inv.filters;
   const query = f.q.trim().toLowerCase();
   const querySquished = query.replace(/[-\s]/g, '');
-  inv.bucketList = inv.vehicles.filter(v => bucketOf(v) === inv.bucket);
+  inv.bucketList = currentBucketList();
   const poolA = inv.bucketList.filter(v => {
     const text = decodeEntities(`${v.year || ''} ${v.make || ''} ${v.model || ''} ${v.trim || ''} ${v.stock_number || ''} ${v.exterior_color || ''}`).toLowerCase();
     /* Search matching: the raw substring, a punctuation-squished
@@ -866,7 +901,7 @@ function fillYearSelect(sel, years, current) {
 
 function populateFilterOptions() {
   const f = inv.filters;
-  inv.bucketList = inv.vehicles.filter(v => bucketOf(v) === inv.bucket);
+  inv.bucketList = currentBucketList();
   const list = inv.bucketList;
   const makes = [...countBy(list, v => (v.make || '').trim()).entries()].sort((a, b) => a[0].localeCompare(b[0]));
   f.make = fillCountedSelect(document.querySelector('#f-make'), 'all', 'All makes', makes, f.make);
@@ -936,6 +971,23 @@ function syncFilterUI() {
       if (panel) panel.hidden = false;
     }
   }
+  // Active-filter count on the mobile Filters toggle, so a shopper
+  // can see filters are on while the region is collapsed. Counts
+  // every control inside the collapsible region against defaults
+  // (the search text lives outside the region and is not counted).
+  const fcount = document.querySelector('#filters-count');
+  if (fcount) {
+    const d = defaultFilters();
+    let n = 0;
+    for (const k of ['make', 'model', 'minPrice', 'maxPrice', 'minYear', 'maxYear', 'store', 'bodyGroup', 'maxMiles', 'bodyFacet', 'fuel', 'drivetrain']) {
+      if (f[k] !== d[k]) n++;
+    }
+    for (const k of ['superDuty', 'thirdRow', 'heated', 'leather', 'sunroof']) {
+      if (f[k]) n++;
+    }
+    if (f.sort !== d.sort) n++;
+    fcount.textContent = n ? ` (${n} on)` : '';
+  }
 }
 
 function clearAllFilters() {
@@ -943,9 +995,28 @@ function clearAllFilters() {
   // reference to this object, so swapping it would silently disconnect
   // every control after the first clear-all.
   Object.assign(inv.filters, defaultFilters());
+  // Clear-all also clears the BUCKET (round-2 audit find: after
+  // clearing, a text search stayed trapped inside the previously
+  // selected bucket — e.g. "Super Duty" only searched Used, and a
+  // first-timer couldn't tell new matches existed). "All" is a real
+  // bucket value now: the bucket list becomes the whole fleet, and
+  // syncFilterURL writes bucket=all so a shared link says so too.
+  inv.bucket = 'all';
+  document.querySelectorAll('.bucket-btn').forEach(b => b.classList.toggle('active', b.dataset.bucket === inv.bucket));
   populateFilterOptions();
   syncFilterUI();
   applyFilters();
+}
+
+/* The vehicle pool for the current bucket — 'all' means the whole
+   fleet (the state Clear-all lands in); anything else is the
+   bucketOf() split used everywhere else on the site. */
+function currentBucketList() {
+  return inv.bucket === 'all' ? [...inv.vehicles] : inv.vehicles.filter(v => bucketOf(v) === inv.bucket);
+}
+
+function bucketCountNoun() {
+  return inv.bucket === 'all' ? 'vehicles' : `${bucketShort(inv.bucket)} vehicles`;
 }
 
 function renderInventory() {
@@ -955,9 +1026,14 @@ function renderInventory() {
   if (count) {
     count.textContent = inv.loaded
       ? (inv.filtered.length !== inv.bucketList.length
-          ? `${inv.filtered.length} of ${inv.bucketList.length} ${bucketShort(inv.bucket)} vehicles match`
-          : `${inv.bucketList.length} ${bucketShort(inv.bucket)} vehicles`)
+          ? `${inv.filtered.length} of ${inv.bucketList.length} ${bucketCountNoun()} match`
+          : `${inv.bucketList.length} ${bucketCountNoun()}`)
       : 'Loading inventory...';
+  }
+  const upd = document.querySelector('#inv-updated');
+  if (upd && inv.loaded) {
+    const label = inventoryUpdatedLabel();
+    upd.textContent = label ? `Inventory updated ${label}` : '';
   }
   grid.innerHTML = inv.filtered.map(vehicleCardHTML).join('')
     || '<p class="empty">No vehicles match those filters. Try clearing the search, or text me what you are after and I will hunt it down.</p>';
@@ -965,7 +1041,21 @@ function renderInventory() {
 
 function updateBucketCounts() {
   document.querySelectorAll('[data-bucket-count]').forEach(el => {
-    const n = inv.vehicles.filter(v => bucketOf(v) === el.dataset.bucketCount).length;
+    const n = el.dataset.bucketCount === 'all'
+      ? inv.vehicles.length
+      : inv.vehicles.filter(v => bucketOf(v) === el.dataset.bucketCount).length;
+    el.textContent = `${n} vehicles`;
+  });
+  // Homepage featured-row counts: the SAME bucketOf() split over the
+  // SAME normalized data as the inventory page and the static
+  // section pages, so the numbers a shopper sees on the homepage
+  // are the numbers the sections carry. (Round-2 audit reported a
+  // homepage CDJR figure of 245 against /cdjr/'s 164; no count
+  // element existed on the homepage in the shipped code to produce
+  // it — these are the homepage's first displayed counts, computed
+  // identically to every other surface.)
+  document.querySelectorAll('[data-home-count]').forEach(el => {
+    const n = inv.vehicles.filter(v => bucketOf(v) === el.dataset.homeCount).length;
     el.textContent = `${n} vehicles`;
   });
 }
@@ -1000,10 +1090,41 @@ function renderHome() {
     <div class="benefit"><b>Free powertrain warranty</b><span>Eligible new vehicles include a 10-year / 120,000-mile powertrain warranty at no charge. Used coverage runs by age and mileage — I'll show you exactly what's included on yours, in writing.</span></div>
   </div>
 
+  <section class="ask-salesman">
+    <h2>Ask the Salesman</h2>
+    <p class="ask-lede">Real questions from real shoppers — answered straight, the way I'd answer them on the lot. Yours isn't here? Text it to me and I'll answer it myself.</p>
+    <div class="ask-grid">
+      <article class="ask-card">
+        <h3>Can you just tell me what my payment will be?</h3>
+        <p>Not honestly — not yet. A monthly payment isn't a price I can look up. It's the end of a math problem, and the math needs four things from your side of the deal:</p>
+        <a href="/blog/qa/what-will-my-payment-be/">Read the full answer &rarr;</a>
+      </article>
+      <article class="ask-card">
+        <h3>Do dealerships mark up your interest rate?</h3>
+        <p>Many do — and it's legal, common, and invisible unless you know to look. Here's the whole trick in two sentences.</p>
+        <a href="/blog/qa/do-dealers-mark-up-interest-rates/">Read the full answer &rarr;</a>
+      </article>
+      <article class="ask-card">
+        <h3>How do I get a real number on my trade-in?</h3>
+        <p>A real number comes from a real appraisal: a manager looks at your actual vehicle — its condition, mileage, accident history, tires, what it needs and what it doesn't — and puts a firm figure on it.</p>
+        <a href="/blog/qa/real-trade-in-value/">Read the full answer &rarr;</a>
+      </article>
+      <article class="ask-card">
+        <h3>Is an 84-month car loan ever a good idea?</h3>
+        <p>Rarely — and only when you're choosing it from strength, not necessity: a genuinely low promotional rate, real money down, a vehicle you'll keep eight to ten years, and a payment well below what you could actually afford.</p>
+        <a href="/blog/qa/is-an-84-month-loan-a-good-idea/">Read the full answer &rarr;</a>
+      </article>
+    </div>
+    <div class="ask-actions">
+      <a class="btn-amber" href="${smsHref}?body=${encodeURIComponent('Question for you: ')}" data-track-event="ask_salesman">Ask me a question</a>
+      <a class="ask-more" href="/blog/qa/">See more questions and answers</a>
+    </div>
+  </section>
+
   ${BUCKETS.map(b => `
   <section class="featured-row">
     <div class="row-head">
-      <h2>${b.label}</h2>
+      <h2>${b.label} <span class="row-count" data-home-count="${b.id}"></span></h2>
       <a class="see-all" href="#/inventory?bucket=${b.id}">${b.seeAll} &rarr;</a>
     </div>
     <div class="grid" data-featured="${b.id}"><p class="empty">Loading inventory...</p></div>
@@ -1059,7 +1180,7 @@ function renderInventoryPage(params) {
   const hasParams = [...params.keys()].length > 0;
   if (hasParams) {
     const bucketParam = params.get('bucket');
-    inv.bucket = BUCKETS.some(b => b.id === bucketParam) ? bucketParam : 'newford';
+    inv.bucket = (bucketParam === 'all' || BUCKETS.some(b => b.id === bucketParam)) ? bucketParam : 'newford';
     inv.filters = filtersFromParams(params);
   } else if (inv.savedState) {
     inv.bucket = inv.savedState.bucket;
@@ -1078,6 +1199,7 @@ function renderInventoryPage(params) {
   </section>
 
   <div class="bucket-switch" role="group" aria-label="Inventory groups">
+      <button class="bucket-btn${inv.bucket === 'all' ? ' active' : ''}" data-bucket="all" type="button">All vehicles<span class="bucket-count" data-bucket-count="all">${inv.loaded ? `${inv.vehicles.length} vehicles` : 'Loading...'}</span></button>
     ${BUCKETS.map(b => `
       <button class="bucket-btn${inv.bucket === b.id ? ' active' : ''}" data-bucket="${b.id}" type="button">${b.label}<span class="bucket-count" data-bucket-count="${b.id}">${inv.loaded ? `${inv.vehicles.filter(v => bucketOf(v) === b.id).length} vehicles` : 'Loading...'}</span></button>`).join('')}
   </div>
@@ -1087,6 +1209,8 @@ function renderInventoryPage(params) {
       <input id="q" type="text" placeholder="What are you looking for? &quot;F-150&quot;, &quot;Bronco&quot;, &quot;Platinum&quot;, stock #..." value="${esc(inv.filters.q)}" />
       <button id="q-btn" type="button">Search</button>
     </div>
+    <button class="filters-toggle" id="filters-toggle" type="button" aria-expanded="false" aria-controls="inv-filter-region">Filters<span class="filters-count" id="filters-count"></span></button>
+    <div class="inv-filter-region" id="inv-filter-region">
     <div class="chips" role="group" aria-label="Quick filters">
       <button class="chip" data-qclear type="button">All</button>
       <button class="chip" data-bodygroup="truck" type="button">Trucks</button>
@@ -1142,9 +1266,11 @@ function renderInventoryPage(params) {
       </div>
       <p class="facet-note">These filters use the extra detail pulled from each vehicle's own listing page — gallery, specs and equipment. A vehicle whose details haven't been pulled yet won't show while one of these is on; the count above always tells the truth either way.</p>
     </div>
+    </div>
   </div>
 
   <div class="count-line">Loading inventory...</div>
+  <div class="inv-updated" id="inv-updated"></div>
   <section class="grid" id="inv-grid"></section>
   ${footerHTML()}`;
 
@@ -1204,6 +1330,16 @@ function renderInventoryPage(params) {
     panel.hidden = !panel.hidden;
     btn.setAttribute('aria-expanded', String(!panel.hidden));
   });
+  // Mobile filter collapse: the toggle only renders at <=700px
+  // (CSS); it opens/closes the whole filter region. Desktop ignores
+  // the class — the region is always visible there.
+  on('#filters-toggle', 'click', () => {
+    const region = document.querySelector('#inv-filter-region');
+    const btn = document.querySelector('#filters-toggle');
+    if (!region || !btn) return;
+    const open = region.classList.toggle('open');
+    btn.setAttribute('aria-expanded', String(open));
+  });
 
   if (inv.loaded) {
     populateFilterOptions();
@@ -1249,13 +1385,42 @@ function specRows(v) {
   return rows;
 }
 
+/* Similar vehicles (re-ranked 2026-12-24, round-2 audit find:
+   make/model-only scoring with a price-DESC tiebreak recommended
+   an $87,034 Lightning as "similar" to a $6,844 Freestyle). Rank
+   by (1) price proximity — closest absolute difference first,
+   unpriced last; (2) same body class; (3) same model, then same
+   make; (4) same effective condition. Candidates stay inside the
+   subject's bucket, as before. Mirrors similarVehicles() in
+   site/scripts/gen-vehicle-pages.mjs — keep in sync. */
 function similarVehicles(v) {
   const bucket = bucketOf(v);
-  const score = x => ((x.make || '').toLowerCase() === (v.make || '').toLowerCase() ? 1 : 0)
-    + ((x.model || '').toLowerCase() === (v.model || '').toLowerCase() ? 2 : 0);
+  const vp = effPrice(v);
+  const vBody = bodyStyle(v);
+  const vMake = (v.make || '').toLowerCase();
+  const vModel = (v.model || '').toLowerCase();
+  const vCond = (v.condition || '').toLowerCase();
+  const rankKey = x => {
+    const p = effPrice(x);
+    const priceRank = vp == null
+      ? (p == null ? 1 : 0)
+      : (p == null ? 1e12 : Math.abs(p - vp));
+    const bodyRank = bodyStyle(x) === vBody ? 0 : 1;
+    const famRank = (vModel && (x.model || '').toLowerCase() === vModel) ? 0
+      : (vMake && (x.make || '').toLowerCase() === vMake) ? 1 : 2;
+    const condRank = (x.condition || '').toLowerCase() === vCond ? 0 : 1;
+    return [priceRank, bodyRank, famRank, condRank];
+  };
   return inv.vehicles
     .filter(x => x !== v && bucketOf(x) === bucket)
-    .sort((a, b) => score(b) - score(a) || Number(b.price || 0) - Number(a.price || 0))
+    .sort((a, b) => {
+      const ka = rankKey(a);
+      const kb = rankKey(b);
+      for (let i = 0; i < ka.length; i++) {
+        if (ka[i] !== kb[i]) return ka[i] - kb[i];
+      }
+      return 0;
+    })
     .slice(0, 4);
 }
 
@@ -1294,12 +1459,12 @@ function paintVehiclePage() {
       <p class="veh-sub">It may have sold, or the link is off. Everything currently on the ground is in the inventory — or text me the stock number and I will check it directly.</p>
       <div class="detail-ctas">
         <a class="btn-amber" href="${smsHref}">Text Jeremy</a>
-        <a class="btn-dark" href="#/inventory">Browse inventory</a>
+        <a class="btn-dark" href="#/inventory">Browse Vehicles</a>
       </div>
     </div>`;
     return;
   }
-  const title = decodeEntities(`${v.year || ''} ${v.make || ''} ${v.model || ''} ${v.trim || ''}`.trim());
+  const title = dedupeTitle(decodeEntities(`${v.year || ''} ${v.make || ''} ${v.model || ''} ${v.trim || ''}`.trim()));
   const viewKey = `${v.stock_number || ''}|${v.vin || ''}`;
   if (lastVehicleViewKey !== viewKey) {
     lastVehicleViewKey = viewKey;
