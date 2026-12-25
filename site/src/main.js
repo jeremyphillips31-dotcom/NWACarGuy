@@ -402,7 +402,7 @@ function headerHTML() {
 function footerHTML() {
   return `
   <footer class="site-footer">
-    <div class="big">One guy. Every truck. No runaround.</div>
+    <div class="big">One guy. Every vehicle. No runaround.</div>
     <div>Jeremy Phillips &bull; Springdale, Arkansas &bull; Call / Text ${PHONE}</div>
     <div class="social"><a href="https://facebook.com/jeremy.phillips.750" target="_blank" rel="noopener">Facebook &mdash; Jeremy Phillips</a> &middot; <a href="https://www.facebook.com/TheNWACarGuy" target="_blank" rel="noopener">Facebook &mdash; NWA Car Guy</a> &middot; <a href="https://www.instagram.com/nwacarguy/" target="_blank" rel="noopener">Instagram &mdash; @nwacarguy</a> &middot; <a href="https://www.youtube.com/@NwaCarGuy" target="_blank" rel="noopener">YouTube &mdash; NwaCarGuy</a></div>
     <div class="legal"><a href="/blog/">Blog</a> &middot; <a href="/happy-customers/">Happy Customers</a> &middot; <a href="https://nwacarguy.com/privacy">Privacy Policy</a> &middot; <a href="https://nwacarguy.com/terms">Terms &amp; Conditions</a></div>
@@ -978,7 +978,7 @@ function renderHome() {
     <img class="me" src="${HERO_PHOTO}" alt="Ford F-150 Platinum at Springdale Ford" />
     <div>
       <h1>I'm Jeremy. I sell Fords in Springdale — and I've got <b id="hero-count">hundreds of vehicles</b> behind me.</h1>
-      <p>I'm a salesperson at Springdale Ford — and I can shop the inventory of every Lewis Automotive store for you, all on one site, with my number on every vehicle. No call center, no lead form that vanishes into a system. You get me.</p>
+      <p>I'm Jeremy, a salesperson at Springdale Ford — and I can help you shop the inventory of every Lewis Automotive store, all on one site, with my number on every vehicle. No call center, no lead form that vanishes into a system. You get me.</p>
       <div class="cta-row">
         <a class="text" href="${smsHref}">Text me: ${PHONE}</a>
         <a class="browse" href="https://m.me/jeremy.phillips.750" target="_blank" rel="noopener" data-track-event="messenger_click">Message me on Facebook</a>
