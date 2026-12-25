@@ -317,9 +317,29 @@ function headerHTML() {
         <a href="/trade">What's my trade worth?</a>
         <a href="sms:${PHONE_DIGITS}">Text Jeremy</a>
       </nav>
+      <div class="header-socials">
+        <a href="https://www.facebook.com/TheNWACarGuy" target="_blank" rel="noopener">Facebook</a>
+        <a href="https://www.instagram.com/nwacarguy/" target="_blank" rel="noopener">Instagram</a>
+        <a href="https://www.youtube.com/@NwaCarGuy" target="_blank" rel="noopener">YouTube</a>
+      </div>
       <a class="call-btn" href="tel:${PHONE_DIGITS}">${PHONE}</a>
+      <a class="menu-btn" href="#" data-track-event="menu_open" aria-expanded="false">Menu</a>
     </div>
-  </header>`;
+  </header>
+  <nav class="mobile-menu" aria-label="Site menu">
+    <a href="/#/inventory">Inventory</a>
+    <a href="/#/reviews">Reviews</a>
+    <a href="/blog/">Blog</a>
+    <a href="/trade">What's my trade worth?</a>
+    <a href="/happy-customers/">Happy Customers</a>
+    <a href="sms:${PHONE_DIGITS}">Text Jeremy</a>
+    <a href="tel:${PHONE_DIGITS}">Call ${PHONE}</a>
+    <div class="menu-label">Follow along</div>
+    <a href="https://facebook.com/jeremy.phillips.750" target="_blank" rel="noopener">Facebook &mdash; Jeremy Phillips</a>
+    <a href="https://www.facebook.com/TheNWACarGuy" target="_blank" rel="noopener">Facebook &mdash; NWA Car Guy</a>
+    <a href="https://www.instagram.com/nwacarguy/" target="_blank" rel="noopener">Instagram &mdash; @nwacarguy</a>
+    <a href="https://www.youtube.com/@NwaCarGuy" target="_blank" rel="noopener">YouTube &mdash; NwaCarGuy</a>
+  </nav>`;
 }
 
 function footerHTML() {
@@ -331,6 +351,38 @@ function footerHTML() {
     <div class="legal"><a href="/blog/">Blog</a> &middot; <a href="/happy-customers/">Happy Customers</a> &middot; <a href="https://nwacarguy.com/privacy">Privacy Policy</a> &middot; <a href="https://nwacarguy.com/terms">Terms &amp; Conditions</a></div>
     <p class="fine">Pricing, availability, equipment, and mileage should be verified before purchase. Inventory is shared across Lewis Automotive Group stores. This site is operated by Jeremy Phillips as an inventory and lead tool.</p>
   </footer>`;
+}
+
+/* Mobile menu toggle for the static pages (the SPA carries the same
+   logic as a delegated listener in main.js): the Menu button toggles
+   the panel under the header; tapping any link inside closes it. The
+   button carries data-track-event="menu_open", which each page's
+   tracking script records. */
+function menuToggleScript() {
+  return `<script>
+  document.addEventListener('click', function (event) {
+    try {
+      var target = event.target;
+      if (!target || !target.closest) return;
+      var btn = target.closest('.menu-btn');
+      if (btn) {
+        event.preventDefault();
+        var menu = document.querySelector('.mobile-menu');
+        if (menu) {
+          var open = menu.classList.toggle('open');
+          btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+        }
+        return;
+      }
+      if (target.closest('.mobile-menu a')) {
+        var openMenu = document.querySelector('.mobile-menu');
+        if (openMenu) openMenu.classList.remove('open');
+        var openBtn = document.querySelector('.menu-btn');
+        if (openBtn) openBtn.setAttribute('aria-expanded', 'false');
+      }
+    } catch (e) { /* Menu behavior must never break the tap itself. */ }
+  });
+  </script>`;
 }
 
 /* Inline analytics, mirroring public/trade.html: anonymous session
@@ -821,6 +873,7 @@ ${JSON.stringify(jsonld, null, 2)}
     <a class="sticky-btn sticky-avail" href="sms:${PHONE_DIGITS}?body=${availBody}">Check Availability</a>
   </div>
   ${trackingScript(v, pagePath, supabaseUrl, anonKey)}
+  ${menuToggleScript()}
   <script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "${BEACON_TOKEN}"}'></script>
   </body>
 </html>
@@ -911,9 +964,10 @@ function sectionTrackingScript(pagePath, supabaseUrl, anonKey) {
     document.addEventListener('click', function (event) {
       try {
         var target = event.target;
-        var anchor = target && target.closest
-          ? target.closest('a[href^="tel:"], a[href^="sms:"]')
-          : null;
+        if (!target || !target.closest) return;
+        var tagged = target.closest('a[data-track-event]');
+        if (tagged) { trackEvent(tagged.getAttribute('data-track-event')); return; }
+        var anchor = target.closest('a[href^="tel:"], a[href^="sms:"]');
         if (!anchor) return;
         var href = anchor.getAttribute('href') || '';
         trackEvent(href.indexOf('tel:') === 0 ? 'call_click' : 'text_click');
@@ -1006,6 +1060,7 @@ ${JSON.stringify(jsonld, null, 2)}
   </main>
   ${footerHTML()}
   ${sectionTrackingScript(def.path, supabaseUrl, anonKey)}
+  ${menuToggleScript()}
   <script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "${BEACON_TOKEN}"}'></script>
   </body>
 </html>

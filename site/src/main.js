@@ -87,6 +87,36 @@ document.addEventListener('click', event => {
   }
 });
 
+/* Mobile menu: ONE delegated listener for the whole app (the header
+   re-renders on every view, so nothing binds per render). Tapping the
+   Menu button toggles the panel under the header; tapping any link
+   inside the panel closes it again. The button is an anchor carrying
+   data-track-event="menu_open", so the tracker above records the open. */
+document.addEventListener('click', event => {
+  try {
+    const target = event.target;
+    if (!target || !target.closest) return;
+    const btn = target.closest('.menu-btn');
+    if (btn) {
+      event.preventDefault();
+      const menu = document.querySelector('.mobile-menu');
+      if (menu) {
+        const open = menu.classList.toggle('open');
+        btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      }
+      return;
+    }
+    if (target.closest('.mobile-menu a')) {
+      const menu = document.querySelector('.mobile-menu');
+      if (menu) menu.classList.remove('open');
+      const openBtn = document.querySelector('.menu-btn');
+      if (openBtn) openBtn.setAttribute('aria-expanded', 'false');
+    }
+  } catch {
+    // Menu behavior must never break the tap that triggered it.
+  }
+});
+
 // HERO PHOTO — placeholder. Jeremy will supply a real photo of himself;
 // swap this one URL when it arrives.
 const HERO_PHOTO = 'https://pictures.dealer.com/s/springdalefordfd/1506/9ff5307603e93fb3023048f1f7039d39x.jpg';
@@ -235,9 +265,29 @@ function headerHTML() {
         <a href="#/trade">What's my trade worth?</a>
         <a href="${smsHref}">Text Jeremy</a>
       </nav>
+      <div class="header-socials">
+        <a href="https://www.facebook.com/TheNWACarGuy" target="_blank" rel="noopener">Facebook</a>
+        <a href="https://www.instagram.com/nwacarguy/" target="_blank" rel="noopener">Instagram</a>
+        <a href="https://www.youtube.com/@NwaCarGuy" target="_blank" rel="noopener">YouTube</a>
+      </div>
       <a class="call-btn" href="${telHref}">${PHONE}</a>
+      <a class="menu-btn" href="#" data-track-event="menu_open" aria-expanded="false">Menu</a>
     </div>
-  </header>`;
+  </header>
+  <nav class="mobile-menu" aria-label="Site menu">
+    <a href="#/inventory">Inventory</a>
+    <a href="#/reviews">Reviews</a>
+    <a href="/blog/">Blog</a>
+    <a href="#/trade">What's my trade worth?</a>
+    <a href="/happy-customers/">Happy Customers</a>
+    <a href="${smsHref}">Text Jeremy</a>
+    <a href="${telHref}">Call ${PHONE}</a>
+    <div class="menu-label">Follow along</div>
+    <a href="https://facebook.com/jeremy.phillips.750" target="_blank" rel="noopener">Facebook &mdash; Jeremy Phillips</a>
+    <a href="https://www.facebook.com/TheNWACarGuy" target="_blank" rel="noopener">Facebook &mdash; NWA Car Guy</a>
+    <a href="https://www.instagram.com/nwacarguy/" target="_blank" rel="noopener">Instagram &mdash; @nwacarguy</a>
+    <a href="https://www.youtube.com/@NwaCarGuy" target="_blank" rel="noopener">YouTube &mdash; NwaCarGuy</a>
+  </nav>`;
 }
 
 function footerHTML() {

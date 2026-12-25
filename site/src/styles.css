@@ -46,10 +46,45 @@ a.call-btn {
   padding: 11px 18px; font-weight: 700; border-radius: 999px; font-size: 14px;
   white-space: nowrap;
 }
+/* Social cluster in the header (Teresa's top-menu suggestion, 2026-12-24):
+   small text links next to the nav on wide screens only — below 1100px
+   they would crowd the header, and the same links live in the mobile
+   menu and the footer. */
+.header-socials { display: flex; gap: 14px; font-size: 13px; font-weight: 700; }
+.header-socials a { text-decoration: none; color: var(--muted); }
+.header-socials a:hover { color: var(--gold); }
+@media (max-width: 1100px) {
+  .header-socials { display: none; }
+}
+/* Mobile menu: the Menu button and its dropdown panel exist only at the
+   phone breakpoint where .header-nav hides — nobody should have to
+   scroll to the footer to find a page or a social link. */
+.menu-btn { display: none; }
+.mobile-menu { display: none; }
 @media (max-width: 700px) {
   .header-nav { display: none; }
   .site-header { padding: 12px 16px; }
   .site-header .logo-link img { width: 132px; }
+  .menu-btn {
+    display: inline-flex; align-items: center; text-decoration: none;
+    border: 2px solid var(--ink-soft); color: var(--ink-soft);
+    padding: 8px 16px; font-weight: 700; border-radius: 999px; font-size: 14px;
+    white-space: nowrap;
+  }
+  .mobile-menu.open {
+    display: block; background: #fff; border-bottom: 1px solid var(--line);
+    padding: 4px 20px 12px; max-width: 1280px; margin: 0 auto;
+  }
+  .mobile-menu a {
+    display: block; padding: 11px 4px; font-weight: 700; font-size: 15px;
+    color: var(--ink-soft); text-decoration: none;
+    border-bottom: 1px solid var(--line);
+  }
+  .mobile-menu a:last-child { border-bottom: none; }
+  .mobile-menu .menu-label {
+    font-size: 12px; font-weight: 800; letter-spacing: .5px;
+    text-transform: uppercase; color: var(--muted); padding: 14px 4px 0;
+  }
 }
 
 /* ------------------------------------------------------------------ hero */
