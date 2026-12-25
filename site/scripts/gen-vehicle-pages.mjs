@@ -1450,6 +1450,7 @@ ${JSON.stringify(jsonld, null, 2)}
 const BLOG_PATHS = [
   '/happy-customers/',
   '/blog/',
+  '/blog/how-dealers-make-money/',
   '/blog/negative-equity/',
   '/blog/interest-rate-markup/',
   '/blog/84-month-loan/',
