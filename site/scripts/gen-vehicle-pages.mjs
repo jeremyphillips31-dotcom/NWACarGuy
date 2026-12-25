@@ -143,6 +143,103 @@ function milesFmt(value) {
   return `${Number(value).toLocaleString()} miles`;
 }
 
+/* -------------------------------------- data correction layer
+   (2026-12-24, Jeremy's ruling after the data-integrity scan in
+   ~/workspace/nwacarguy-website/audit-2026-12-24/: the Lewis feed's
+   fields are NOT trusted blindly. Where a record contradicts
+   itself, the site displays what the vehicle actually is. The
+   corrections live HERE, in the display layer — the stored data
+   is never edited — and src/main.js mirrors them in its own
+   normalizeVehicle() so the SPA and the static pages can never
+   disagree. Photos are NEVER gated: a thin or empty gallery is
+   normal business and the vehicle stays listed.)
+
+   Effective condition (Jeremy, from the floor): demos and service
+   loaners never exceed ~5,000 miles at Lewis; a "new" vehicle with
+   real miles on it is one that was bought there new, traded back
+   in, and reverted by the store system to its original NEW
+   designation. So a vehicle displays as USED when the feed says
+   used, OR its model year is 2024 or older, OR it has more than
+   5,000 miles — whatever the feed designation says. A null mileage
+   never flips a vehicle on mileage; the year test still applies. */
+function effCondition(v) {
+  const feed = (v.condition || '').toLowerCase();
+  if (feed !== 'new') return 'used';
+  const year = Number(v.year || 0);
+  if (year && year <= 2024) return 'used';
+  const miles = (v.mileage == null || v.mileage === '') ? null : Number(v.mileage);
+  if (miles != null && Number.isFinite(miles) && miles > 5000) return 'used';
+  return 'new';
+}
+
+/* MPG suppression: the feed sometimes maps a model's HYBRID fuel
+   economy onto its gasoline version (verified: a 2.0L gas Maverick
+   showing the hybrid's 40 city / 34 highway). When the numbers
+   contradict the powertrain, the fuel-economy line is omitted —
+   never replaced with an invented number. */
+function isElectricOrHybrid(v) {
+  const hay = `${v.engine || ''} ${v.trim || ''} ${v.model || ''}`.toLowerCase();
+  return /hybrid|electric|powerboost|plug-in|phev|\bev\b/.test(hay);
+}
+function mpgSuppressed(v) {
+  const city = Number(v.mpg_city || 0);
+  const hwy = Number(v.mpg_hwy || 0);
+  if (!city && !hwy) return false;
+  if (city >= 38 && !isElectricOrHybrid(v)) return true;
+  if (city && hwy && city - hwy > 8) return true;
+  return false;
+}
+
+/* Equipment-text cleanup: the feed's feature strings carry scraps
+   of the source site's expandable-disclaimer markup — a standalone
+   "Disclaimer" where the toggle sat and a trailing " Close". Strip
+   both, keep the real content. */
+function cleanFeature(s) {
+  return String(s)
+    .replace(/\bDisclaimer\b/g, '')
+    .replace(/\s+Close\s*$/, '')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\s+([.,])/g, '$1')
+    .trim();
+}
+
+/* ALL-CAPS feed strings (heaviest on CDJR trims: "WARLOCK CREW CAB
+   4X4 6'4' BOX") render in title case. Conservative: a field only
+   converts when >= 80% of its letters are uppercase; tokens with
+   digits (4X4, 6'4') or slashes (C/C) pass through untouched, and
+   known acronyms keep their caps. */
+const TITLE_ACRONYMS = new Set(['AWD', 'FWD', 'RWD', 'GMC', 'XL', 'XLT', 'STX', 'GT', 'LT', 'RS', 'SS', 'RT', 'SRT', 'FX4', 'HEV', 'PHEV', 'EV']);
+function capsFix(str) {
+  if (str == null) return str;
+  const s = String(str);
+  const letters = s.replace(/[^A-Za-z]/g, '');
+  if (letters.length < 3) return s;
+  const upper = letters.replace(/[^A-Z]/g, '').length;
+  if (upper / letters.length < 0.8) return s;
+  return s.split(/(\s+)/).map(tok => {
+    if (!tok.trim() || /\d/.test(tok) || tok.includes('/')) return tok;
+    const m = tok.match(/^([^A-Za-z]*)([A-Za-z]+)([^A-Za-z]*)$/);
+    if (!m) return tok.charAt(0).toUpperCase() + tok.slice(1).toLowerCase();
+    const core = TITLE_ACRONYMS.has(m[2].toUpperCase()) ? m[2].toUpperCase() : m[2].charAt(0).toUpperCase() + m[2].slice(1).toLowerCase();
+    return m[1] + core + m[3];
+  }).join('');
+}
+
+/* One normalization pass over a fetched row; every helper below
+   then reads the corrected values (condition drives bucketOf,
+   guarantee, stickerUrl, effPrice and the NEW/USED label; the MPG
+   fields are nulled when suppressed; features and title fields are
+   cleaned). Mutates the row — it is this build's own copy. */
+function normalizeVehicle(v) {
+  v.condition = effCondition(v);
+  if (mpgSuppressed(v)) { v.mpg_city = null; v.mpg_hwy = null; }
+  if (Array.isArray(v.features)) v.features = v.features.map(f => (typeof f === 'string' ? cleanFeature(f) : f));
+  v.make = capsFix(v.make);
+  v.model = capsFix(v.model);
+  v.trim = capsFix(v.trim);
+  return v;
+}
+
 function guarantee(vehicle) {
   if ((vehicle.condition || '').toLowerCase() === 'new') return 'Includes the Lewis 10-year/120,000-mile powertrain warranty.';
   const mi = Number(vehicle.mileage || 0);
@@ -977,6 +1074,27 @@ function sectionTrackingScript(pagePath, supabaseUrl, anonKey) {
   </script>`;
 }
 
+/* "Best first" — the section pages' default order (2026-12-24
+   audit fix: price-ascending opened /used/ with a 2005 Freestyle
+   and 284,000-mile trucks). Vehicles with photos first, then
+   newer model years, then lower mileage, then lower price.
+   Missing values always sort last within their key. The filter
+   bar's "Best first" option restores exactly this order. */
+function bestFirstCompare(a, b) {
+  const pa = usablePhotos(a).length ? 0 : 1;
+  const pb = usablePhotos(b).length ? 0 : 1;
+  if (pa !== pb) return pa - pb;
+  const ya = Number(a.year || 0);
+  const yb = Number(b.year || 0);
+  if (yb !== ya) return yb - ya;
+  const ma = a.mileage == null ? Infinity : Number(a.mileage);
+  const mb = b.mileage == null ? Infinity : Number(b.mileage);
+  if (ma !== mb) return ma - mb;
+  const pra = effPrice(a);
+  const prb = effPrice(b);
+  return (pra == null ? Infinity : pra) - (prb == null ? Infinity : prb);
+}
+
 function sectionCard(v) {
   const title = vehicleTitle(v);
   const photos = usablePhotos(v);
@@ -986,8 +1104,13 @@ function sectionCard(v) {
     v.mileage ? milesFmt(v.mileage) : '',
     v.stock_number ? `Stock #${v.stock_number}` : ''
   ].filter(Boolean).join(' &bull; ');
+  const price = effPrice(v);
+  /* data-* attributes power the section filter bar (see
+     sectionFilterScript): the bar filters and sorts the rendered
+     cards in place. Every card stays in the HTML regardless — SEO
+     and no-JS visitors see the full list. */
   return `
-    <article class="card">
+    <article class="card" data-price="${price == null ? '' : price}" data-miles="${v.mileage == null ? '' : Number(v.mileage)}" data-year="${v.year == null ? '' : Number(v.year)}" data-body="${bodyStyle(v) || ''}" data-make="${esc((v.make || '').toLowerCase())}" data-text="${esc(`${title} ${v.stock_number || ''}`.toLowerCase())}">
       <a class="card-photo" href="${href}">${photos.length ? `<img src="${esc(photos[0])}" alt="${esc(title)}" loading="lazy" />` : photoFallbackHTML('card-fallback')}</a>
       <div class="body">
         <h3><a class="card-title" href="${href}">${esc(title)}</a></h3>
@@ -999,11 +1122,115 @@ function sectionCard(v) {
     </article>`;
 }
 
+/* Section filter bar (2026-12-24 audit fix: the static section
+   pages had NO search, filter or sort at all). Vanilla JS over the
+   cards' data-* attributes: text search, body style, max price,
+   max mileage, five sorts, a live match count, and batch reveal
+   (60 at a time, "Show more" for the rest; filtering resets the
+   batch). Progressive enhancement only — with no JS, every card
+   simply shows, exactly as before. */
+function sectionFilterScript(total) {
+  return `<script>
+  (function () {
+    var grid = document.getElementById('sf-grid');
+    if (!grid) return;
+    var cards = Array.prototype.slice.call(grid.querySelectorAll('article.card'));
+    if (!cards.length) return;
+    var q = document.getElementById('sf-q');
+    var bodySel = document.getElementById('sf-body');
+    var maxPriceSel = document.getElementById('sf-maxprice');
+    var maxMilesSel = document.getElementById('sf-maxmiles');
+    var sortSel = document.getElementById('sf-sort');
+    var match = document.getElementById('sf-match');
+    var more = document.getElementById('sf-more');
+    var BATCH = 60;
+    var shown = BATCH;
+    cards.forEach(function (c, i) { c.setAttribute('data-idx', String(i)); });
+    function num(c, k) { var v = c.getAttribute('data-' + k); return (v === '' || v == null) ? null : Number(v); }
+    function passes(c) {
+      var query = (q.value || '').trim().toLowerCase();
+      if (query && (c.getAttribute('data-text') || '').indexOf(query) === -1) return false;
+      if (bodySel.value && c.getAttribute('data-body') !== bodySel.value) return false;
+      if (maxPriceSel.value) { var p = num(c, 'price'); if (p == null || p > Number(maxPriceSel.value)) return false; }
+      if (maxMilesSel.value) { var m = num(c, 'miles'); if (m == null || m > Number(maxMilesSel.value)) return false; }
+      return true;
+    }
+    function compare(a, b) {
+      var s = sortSel.value;
+      if (s === 'best') return Number(a.getAttribute('data-idx')) - Number(b.getAttribute('data-idx'));
+      var key = s === 'miles-asc' ? 'miles' : s === 'year-desc' ? 'year' : 'price';
+      var ka = num(a, key);
+      var kb = num(b, key);
+      if (ka == null && kb == null) return Number(a.getAttribute('data-idx')) - Number(b.getAttribute('data-idx'));
+      if (ka == null) return 1;
+      if (kb == null) return -1;
+      var d = (s === 'price-desc' || s === 'year-desc') ? kb - ka : ka - kb;
+      return d || (Number(a.getAttribute('data-idx')) - Number(b.getAttribute('data-idx')));
+    }
+    function apply(reset) {
+      if (reset) shown = BATCH;
+      var vis = cards.filter(passes);
+      var rest = cards.filter(function (c) { return vis.indexOf(c) === -1; });
+      vis.sort(compare);
+      vis.concat(rest).forEach(function (c) { grid.appendChild(c); });
+      cards.forEach(function (c) { c.style.display = 'none'; });
+      vis.slice(0, shown).forEach(function (c) { c.style.display = ''; });
+      var filtering = vis.length !== ${total};
+      match.hidden = !filtering;
+      if (filtering) match.textContent = vis.length + ' of ${total} vehicles match';
+      var remaining = vis.length - shown;
+      more.hidden = remaining <= 0;
+      if (remaining > 0) more.textContent = 'Show more vehicles (' + remaining + ' more)';
+    }
+    q.addEventListener('input', function () { apply(true); });
+    [bodySel, maxPriceSel, maxMilesSel, sortSel].forEach(function (el) { el.addEventListener('change', function () { apply(true); }); });
+    more.addEventListener('click', function () { shown += BATCH; apply(false); });
+    apply(true);
+  })();
+  </script>`;
+}
+
 function renderSectionPage(def, list, cssHref, supabaseUrl, anonKey) {
   const canonical = `${ORIGIN}${def.path}`;
   const cards = list.length
     ? list.map(sectionCard).join('')
     : '<p class="empty">Nothing on the ground in this section right now — call or text me and I\'ll tell you what\'s coming in.</p>';
+  const filterBar = list.length ? `
+    <div class="sf-bar">
+      <input id="sf-q" type="text" placeholder="Search these vehicles — &quot;F-150&quot;, &quot;Lariat&quot;, stock #..." aria-label="Search these vehicles" />
+      <select id="sf-body" aria-label="Body style">
+        <option value="">All body styles</option>
+        <option value="truck">Trucks</option>
+        <option value="suv">SUVs</option>
+        <option value="car">Cars</option>
+      </select>
+      <select id="sf-maxprice" aria-label="Maximum price">
+        <option value="">Any price</option>
+        <option value="15000">Under $15,000</option>
+        <option value="20000">Under $20,000</option>
+        <option value="30000">Under $30,000</option>
+        <option value="40000">Under $40,000</option>
+        <option value="50000">Under $50,000</option>
+        <option value="75000">Under $75,000</option>
+        <option value="100000">Under $100,000</option>
+      </select>
+      <select id="sf-maxmiles" aria-label="Maximum mileage">
+        <option value="">Any mileage</option>
+        <option value="25000">Under 25,000 miles</option>
+        <option value="50000">Under 50,000 miles</option>
+        <option value="75000">Under 75,000 miles</option>
+        <option value="100000">Under 100,000 miles</option>
+        <option value="150000">Under 150,000 miles</option>
+      </select>
+      <select id="sf-sort" aria-label="Sort by">
+        <option value="best">Best first</option>
+        <option value="price-asc">Price: low to high</option>
+        <option value="price-desc">Price: high to low</option>
+        <option value="miles-asc">Mileage: low to high</option>
+        <option value="year-desc">Year: newest first</option>
+      </select>
+    </div>
+    <p class="sf-match" id="sf-match" hidden></p>` : '';
   const jsonld = {
     '@context': 'https://schema.org',
     '@type': 'ItemList',
@@ -1046,6 +1273,15 @@ ${JSON.stringify(jsonld, null, 2)}
       .section-cross { max-width: 1080px; margin: 14px auto 0; padding: 0 20px; font-size: 14.5px; color: var(--muted); }
       .section-cross a { color: var(--gold); font-weight: 700; text-decoration: none; }
       .section-cross a:hover { color: var(--gold-dark); text-decoration: underline; }
+      /* Section filter bar: same control language as the live
+         inventory page — a wrapping row of pill-shaped inputs. */
+      .sf-bar { max-width: 1080px; margin: 18px auto 0; padding: 0 20px; display: flex; flex-wrap: wrap; gap: 10px; }
+      .sf-bar input, .sf-bar select { font: inherit; font-size: 14.5px; font-weight: 600; color: var(--ink); background: #fff; border: 1px solid var(--line); border-radius: 999px; padding: 10px 14px; }
+      .sf-bar input { flex: 1 1 240px; }
+      .sf-bar select { flex: 0 1 auto; }
+      .sf-match { max-width: 1080px; margin: 12px auto 0; padding: 0 20px; font-size: 14.5px; font-weight: 700; color: var(--ink-soft); }
+      .sf-more { display: block; margin: 22px auto 6px; font: inherit; font-size: 15px; font-weight: 700; color: var(--ink); background: #fff; border: 1px solid var(--line); border-radius: 999px; padding: 12px 26px; cursor: pointer; }
+      .sf-more:hover { border-color: var(--gold); color: var(--gold-dark); }
     </style>
   </head>
   <body>
@@ -1054,13 +1290,16 @@ ${JSON.stringify(jsonld, null, 2)}
     <h2 class="section">${esc(def.heading)}</h2>
     <p class="count-line">${list.length} vehicle${list.length === 1 ? '' : 's'} on the ground</p>
     <p class="section-intro">${esc(def.intro)}</p>
-    <section class="grid">${cards}
+    ${filterBar}
+    <section class="grid" id="sf-grid">${cards}
     </section>
+    ${list.length ? '<button class="sf-more" id="sf-more" type="button" hidden>Show more vehicles</button>' : ''}
     <p class="section-cross">More to browse: ${otherSections} &middot; <a href="/#/inventory?bucket=${def.bucket}">Search the full live inventory</a> &middot; <a href="/trade">What\'s my trade worth?</a></p>
   </main>
   ${footerHTML()}
   ${sectionTrackingScript(def.path, supabaseUrl, anonKey)}
   ${menuToggleScript()}
+  ${list.length ? sectionFilterScript(list.length) : ''}
   <script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "${BEACON_TOKEN}"}'></script>
   </body>
 </html>
@@ -1144,6 +1383,16 @@ async function main() {
     return;
   }
 
+  // Data correction layer (see normalizeVehicle above): one pass
+  // over the fetched rows before anything renders.
+  let flips = 0;
+  for (const v of vehicles) {
+    const feedCond = (v.condition || '').toLowerCase();
+    normalizeVehicle(v);
+    if (feedCond === 'new' && v.condition === 'used') flips++;
+  }
+  if (flips) console.log(`[gen-vehicle-pages] Correction layer: ${flips} feed-"new" vehicles display as used (model year <= 2024 or mileage > 5,000).`);
+
   // Find the built stylesheet so static pages share the site's design.
   let cssHref = null;
   try {
@@ -1197,7 +1446,7 @@ async function main() {
   // resolves. Written after the per-bucket rm above, in this run.
   const keyed = vehicles.filter(v => vehicleKey(v));
   for (const def of SECTION_DEFS) {
-    const list = keyed.filter(v => bucketOf(v) === def.bucket);
+    const list = keyed.filter(v => bucketOf(v) === def.bucket).sort(bestFirstCompare);
     const dir = path.join(DIST, BUCKET_PREFIX[def.bucket]);
     await fs.mkdir(dir, { recursive: true });
     await fs.writeFile(path.join(dir, 'index.html'), renderSectionPage(def, list, cssHref, supabaseUrl, anonKey));

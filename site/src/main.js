@@ -242,6 +242,88 @@ function isSuperDuty(vehicle) {
   return hay.includes('super duty') || /f-250|f-350|f-450/.test(hay);
 }
 
+/* -------------------------------------- data correction layer
+   (2026-12-24, Jeremy's ruling after the data-integrity scan:
+   the Lewis feed's fields are NOT trusted blindly — where a
+   record contradicts itself, the site displays what the vehicle
+   actually is. Corrections live in this display layer, applied
+   once when vehicles load; the stored data is never edited.
+   Mirrors normalizeVehicle() in scripts/gen-vehicle-pages.mjs —
+   keep the two in sync. Photos are NEVER gated.)
+
+   Effective condition: demos/loaners never exceed ~5,000 miles;
+   a high-mile "new" vehicle is a buy-back the store system
+   reverted to its original NEW designation. Displays as USED
+   when the feed says used, OR model year <= 2024, OR mileage
+   > 5,000. Null mileage never flips on mileage. */
+function effCondition(v) {
+  const feed = (v.condition || '').toLowerCase();
+  if (feed !== 'new') return 'used';
+  const year = Number(v.year || 0);
+  if (year && year <= 2024) return 'used';
+  const miles = (v.mileage == null || v.mileage === '') ? null : Number(v.mileage);
+  if (miles != null && Number.isFinite(miles) && miles > 5000) return 'used';
+  return 'new';
+}
+
+/* MPG suppression: the feed sometimes maps a model's hybrid fuel
+   economy onto the gasoline version. When the numbers contradict
+   the powertrain, the line is omitted — never replaced. */
+function isElectricOrHybrid(v) {
+  const hay = `${v.engine || ''} ${v.trim || ''} ${v.model || ''}`.toLowerCase();
+  return /hybrid|electric|powerboost|plug-in|phev|\bev\b/.test(hay);
+}
+function mpgSuppressed(v) {
+  const city = Number(v.mpg_city || 0);
+  const hwy = Number(v.mpg_hwy || 0);
+  if (!city && !hwy) return false;
+  if (city >= 38 && !isElectricOrHybrid(v)) return true;
+  if (city && hwy && city - hwy > 8) return true;
+  return false;
+}
+
+/* Equipment-text cleanup: strip the scraped "Disclaimer" toggle
+   word and trailing " Close" artifact from feature strings. */
+function cleanFeature(s) {
+  return String(s)
+    .replace(/\bDisclaimer\b/g, '')
+    .replace(/\s+Close\s*$/, '')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\s+([.,])/g, '$1')
+    .trim();
+}
+
+/* ALL-CAPS feed strings render in title case (conservative:
+   >= 80% uppercase letters, digit/slash tokens untouched,
+   acronyms preserved). Mirrors capsFix() in the generator. */
+const TITLE_ACRONYMS = new Set(['AWD', 'FWD', 'RWD', 'GMC', 'XL', 'XLT', 'STX', 'GT', 'LT', 'RS', 'SS', 'RT', 'SRT', 'FX4', 'HEV', 'PHEV', 'EV']);
+function capsFix(str) {
+  if (str == null) return str;
+  const s = String(str);
+  const letters = s.replace(/[^A-Za-z]/g, '');
+  if (letters.length < 3) return s;
+  const upper = letters.replace(/[^A-Z]/g, '').length;
+  if (upper / letters.length < 0.8) return s;
+  return s.split(/(\s+)/).map(tok => {
+    if (!tok.trim() || /\d/.test(tok) || tok.includes('/')) return tok;
+    const m = tok.match(/^([^A-Za-z]*)([A-Za-z]+)([^A-Za-z]*)$/);
+    if (!m) return tok.charAt(0).toUpperCase() + tok.slice(1).toLowerCase();
+    const core = TITLE_ACRONYMS.has(m[2].toUpperCase()) ? m[2].toUpperCase() : m[2].charAt(0).toUpperCase() + m[2].slice(1).toLowerCase();
+    return m[1] + core + m[3];
+  }).join('');
+}
+
+function normalizeVehicle(v) {
+  v.condition = effCondition(v);
+  if (mpgSuppressed(v)) { v.mpg_city = null; v.mpg_hwy = null; }
+  if (Array.isArray(v.features)) v.features = v.features.map(f => (typeof f === 'string' ? cleanFeature(f) : f));
+  v.make = capsFix(v.make);
+  v.model = capsFix(v.model);
+  v.trim = capsFix(v.trim);
+  if (v.title) v.title = capsFix(v.title);
+  return v;
+}
+
 function guarantee(vehicle) {
   if ((vehicle.condition || '').toLowerCase() === 'new') return 'Includes the Lewis 10-year/120,000-mile powertrain warranty.';
   const mi = Number(vehicle.mileage || 0);
@@ -397,6 +479,10 @@ function defaultFilters() {
     q: '', make: 'all', model: 'all',
     minPrice: '', maxPrice: '', minYear: '', maxYear: '',
     store: 'all', superDuty: false, sort: 'price-asc',
+    // Quick-filter groups (2026-12-24 fix): body group and max
+    // mileage are their own fields so quick pills COMBINE instead
+    // of replacing each other. The price pills write maxPrice.
+    bodyGroup: '', maxMiles: '',
     // Layer B facets — powered by the importer's VDP enrichment. A facet
     // only matches vehicles that actually carry the underlying data.
     bodyFacet: '', fuel: '', drivetrain: '',
@@ -411,7 +497,10 @@ const inv = {
   loaded: false,
   loading: null,
   bucket: 'newford',
-  chip: 'all',
+  // Snapshot of the last inventory state (bucket + filters), saved
+  // on every applyFilters so leaving for a vehicle page and coming
+  // back restores the shopper's place instead of resetting it.
+  savedState: null,
   filters: defaultFilters()
 };
 
@@ -449,6 +538,9 @@ function loadVehicles() {
       if (!data || data.length < pageSize) break;
       from += pageSize;
     }
+    // Data correction layer: normalize once at load so every view
+    // (cards, detail, buckets, filters) reads corrected values.
+    all.forEach(normalizeVehicle);
     inv.vehicles = all;
     inv.loaded = true;
     onVehiclesLoaded();
@@ -604,27 +696,88 @@ function sortVehicles(list) {
   }
 }
 
-// The quick chips are shortcuts into the same filter state: Trucks/SUVs
-// set the (enriched) body-style facet, Under $30K sets the max price,
-// Super Duty sets its flag.
-function applyChip(chip) {
-  inv.chip = chip;
+/* Quick pills (2026-12-24 fix): the old single-chip state made
+   every pill REPLACE the previous one — "Trucks" then "Under $30K"
+   silently dropped the Trucks filter. Pills now live in
+   independent groups that AND together in applyFilters:
+   - body group (Trucks / SUVs / Cars) -> filters.bodyGroup,
+     matched against the derived bodyStyle() so it works on the
+     whole fleet (the old pills borrowed the enrichment-only
+     bodyFacet, which hid every unenriched vehicle);
+   - price group (Under $15K / $20K / $30K) -> filters.maxPrice,
+     mutually exclusive WITHIN the group, and the same field the
+     Max price input writes, so pill and input never disagree;
+   - Super Duty -> its own boolean toggle.
+   Clicking an active pill again turns it off. "All" clears just
+   the quick groups. */
+
+/* Filter state <-> URL: the inventory hash carries the full state
+   (#/inventory?bucket=used&body=truck&maxprice=30000...), written
+   with replaceState on every applyFilters (no history spam, no
+   hashchange loop), so a filtered view is shareable/bookmarkable
+   and the browser Back button lands on it. applyFilters also
+   snapshots the state into inv.savedState, which
+   renderInventoryPage restores when the shopper returns from a
+   vehicle page via its plain #/inventory links. */
+const FILTER_PARAMS = [
+  ['q', 'q'], ['make', 'make'], ['model', 'model'],
+  ['minPrice', 'minprice'], ['maxPrice', 'maxprice'],
+  ['minYear', 'minyear'], ['maxYear', 'maxyear'],
+  ['store', 'store'], ['sort', 'sort'],
+  ['bodyGroup', 'body'], ['maxMiles', 'maxmiles'],
+  ['bodyFacet', 'bodyfacet'], ['fuel', 'fuel'], ['drivetrain', 'drivetrain']
+];
+const FILTER_BOOL_PARAMS = [
+  ['superDuty', 'superduty'], ['thirdRow', 'thirdrow'],
+  ['heated', 'heated'], ['leather', 'leather'], ['sunroof', 'sunroof']
+];
+
+function filtersFromParams(params) {
+  const f = defaultFilters();
+  for (const [key, param] of FILTER_PARAMS) {
+    if (params.has(param)) f[key] = params.get(param);
+  }
+  for (const [key, param] of FILTER_BOOL_PARAMS) {
+    if (params.has(param)) f[key] = params.get(param) === '1';
+  }
+  return f;
+}
+
+function syncFilterURL() {
+  if (!document.querySelector('#inv-grid')) return;
+  inv.savedState = { bucket: inv.bucket, filters: { ...inv.filters } };
   const f = inv.filters;
-  f.bodyFacet = ''; f.maxPrice = ''; f.superDuty = false;
-  if (chip === 'truck') f.bodyFacet = 'Truck';
-  if (chip === 'suv') f.bodyFacet = 'SUV';
-  if (chip === 'under30') f.maxPrice = '30000';
-  if (chip === 'superduty') f.superDuty = true;
-  syncFilterUI();
-  applyFilters();
+  const d = defaultFilters();
+  const p = new URLSearchParams();
+  p.set('bucket', inv.bucket);
+  for (const [key, param] of FILTER_PARAMS) {
+    if (f[key] !== d[key] && f[key] !== '' && f[key] != null) p.set(param, String(f[key]));
+  }
+  for (const [key, param] of FILTER_BOOL_PARAMS) {
+    if (f[key]) p.set(param, '1');
+  }
+  const qs = p.toString();
+  try {
+    history.replaceState(null, '', `#/inventory${qs ? `?${qs}` : ''}`);
+  } catch { /* replaceState can throw in odd embedding contexts; the savedState snapshot still restores the view. */ }
 }
 
 function applyFilters() {
   const f = inv.filters;
   const query = f.q.trim().toLowerCase();
+  const querySquished = query.replace(/[-\s]/g, '');
   inv.bucketList = inv.vehicles.filter(v => bucketOf(v) === inv.bucket);
   const poolA = inv.bucketList.filter(v => {
     const text = decodeEntities(`${v.year || ''} ${v.make || ''} ${v.model || ''} ${v.trim || ''} ${v.stock_number || ''} ${v.exterior_color || ''}`).toLowerCase();
+    /* Search matching: the raw substring, a punctuation-squished
+       substring (so "f250", "F-250" and "f 250" all match the
+       feed's "F-250SD"), and the Super Duty alias ("super duty"
+       matches F-250SD/F-350SD/F-450SD trucks whose searchable
+       text never contains the words). */
+    const textOk = !query
+      || text.includes(query)
+      || (!!querySquished && text.replace(/[-\s]/g, '').includes(querySquished))
+      || (querySquished.includes('superduty') && isSuperDuty(v));
     const p = effPrice(v);
     const priceOk = (!f.minPrice || (p != null && p >= Number(f.minPrice)))
       && (!f.maxPrice || (p != null && p <= Number(f.maxPrice)));
@@ -634,7 +787,9 @@ function applyFilters() {
       && (!f.maxYear || (v.year != null && Number(v.year) <= Number(f.maxYear)));
     const storeOk = f.store === 'all' || (v.store || '') === f.store;
     const sdOk = !f.superDuty || isSuperDuty(v);
-    return (!query || text.includes(query)) && priceOk && makeOk && modelOk && yearOk && storeOk && sdOk;
+    const bodyOk = !f.bodyGroup || bodyStyle(v) === f.bodyGroup;
+    const milesOk = !f.maxMiles || (v.mileage != null && Number(v.mileage) <= Number(f.maxMiles));
+    return textOk && priceOk && makeOk && modelOk && yearOk && storeOk && sdOk && bodyOk && milesOk;
   });
   inv.filtered = sortVehicles(poolA.filter(v => {
     if (f.bodyFacet && normBodyStyle(v) !== f.bodyFacet) return false;
@@ -646,6 +801,7 @@ function applyFilters() {
     if (f.sunroof && !hasSunroof(v)) return false;
     return true;
   }));
+  syncFilterURL();
   renderInventory();
 }
 
@@ -725,6 +881,7 @@ function syncFilterUI() {
   set('#f-store', f.store);
   set('#f-minprice', f.minPrice);
   set('#f-maxprice', f.maxPrice);
+  set('#f-maxmiles', f.maxMiles);
   set('#f-sort', f.sort);
   set('#f-bodyfacet', f.bodyFacet);
   set('#f-fuel', f.fuel);
@@ -734,7 +891,15 @@ function syncFilterUI() {
   setChk('#f-heated', f.heated);
   setChk('#f-leather', f.leather);
   setChk('#f-sunroof', f.sunroof);
-  document.querySelectorAll('.chip[data-chip]').forEach(c => c.classList.toggle('active', c.dataset.chip === inv.chip));
+  // Quick-pill active states are DERIVED from filter state, so a
+  // pill lights whenever its condition holds — whether it was set
+  // by the pill, the matching input, a shared URL, or a restore.
+  document.querySelectorAll('[data-bodygroup]').forEach(c => c.classList.toggle('active', f.bodyGroup === c.dataset.bodygroup));
+  document.querySelectorAll('[data-pricecap]').forEach(c => c.classList.toggle('active', String(f.maxPrice) === c.dataset.pricecap));
+  const sdChip = document.querySelector('[data-superduty]');
+  if (sdChip) sdChip.classList.toggle('active', !!f.superDuty);
+  const allChip = document.querySelector('[data-qclear]');
+  if (allChip) allChip.classList.toggle('active', !f.bodyGroup && !f.maxPrice && !f.superDuty);
   const toggle = document.querySelector('#more-toggle');
   if (toggle) {
     const layerBActive = !!(f.bodyFacet || f.fuel || f.drivetrain || f.thirdRow || f.heated || f.leather || f.sunroof);
@@ -747,7 +912,6 @@ function syncFilterUI() {
 }
 
 function clearAllFilters() {
-  inv.chip = 'all';
   // Mutate, never replace: the inventory page's control handlers hold a
   // reference to this object, so swapping it would silently disconnect
   // every control after the first clear-all.
@@ -777,10 +941,6 @@ function updateBucketCounts() {
     const n = inv.vehicles.filter(v => bucketOf(v) === el.dataset.bucketCount).length;
     el.textContent = `${n} vehicles`;
   });
-}
-
-function markChipsCustom() {
-  document.querySelectorAll('.chip[data-chip]').forEach(c => c.classList.remove('active'));
 }
 
 /* -------------------------------------------------------------------- home */
@@ -862,11 +1022,25 @@ function renderHome() {
 
 /* ---------------------------------------------------------- inventory page */
 function renderInventoryPage(params) {
-  const bucketParam = params.get('bucket');
-  inv.bucket = BUCKETS.some(b => b.id === bucketParam) ? bucketParam : 'newford';
-  inv.chip = 'all';
-  inv.filters = defaultFilters();
-  inv.filters.q = params.get('q') || '';
+  /* State entry rules (2026-12-24): an explicit URL wins — a
+     shared/bookmarked filtered link, the homepage search (?q=),
+     and the featured rows' ?bucket= links all arrive as params.
+     With NO params (the plain #/inventory links, e.g. coming back
+     from a vehicle page), restore the shopper's saved state
+     instead of resetting their shopping session. First visit ever:
+     defaults. */
+  const hasParams = [...params.keys()].length > 0;
+  if (hasParams) {
+    const bucketParam = params.get('bucket');
+    inv.bucket = BUCKETS.some(b => b.id === bucketParam) ? bucketParam : 'newford';
+    inv.filters = filtersFromParams(params);
+  } else if (inv.savedState) {
+    inv.bucket = inv.savedState.bucket;
+    inv.filters = { ...defaultFilters(), ...inv.savedState.filters };
+  } else {
+    inv.bucket = 'newford';
+    inv.filters = defaultFilters();
+  }
 
   const storeOptions = STORES.map(s => `<option value="${esc(s)}">${esc(s)}</option>`).join('');
   app.innerHTML = `
@@ -887,11 +1061,14 @@ function renderInventoryPage(params) {
       <button id="q-btn" type="button">Search</button>
     </div>
     <div class="chips" role="group" aria-label="Quick filters">
-      <button class="chip active" data-chip="all" type="button">All</button>
-      <button class="chip" data-chip="truck" type="button">Trucks</button>
-      <button class="chip" data-chip="suv" type="button">SUVs</button>
-      <button class="chip" data-chip="under30" type="button">Under $30K</button>
-      <button class="chip" data-chip="superduty" type="button">Super Duty</button>
+      <button class="chip" data-qclear type="button">All</button>
+      <button class="chip" data-bodygroup="truck" type="button">Trucks</button>
+      <button class="chip" data-bodygroup="suv" type="button">SUVs</button>
+      <button class="chip" data-bodygroup="car" type="button">Cars</button>
+      <button class="chip" data-pricecap="15000" type="button">Under $15K</button>
+      <button class="chip" data-pricecap="20000" type="button">Under $20K</button>
+      <button class="chip" data-pricecap="30000" type="button">Under $30K</button>
+      <button class="chip" data-superduty type="button">Super Duty</button>
     </div>
     <div class="more-filters inv-filters">
       <select id="f-make" aria-label="Make"><option value="all">All makes</option></select>
@@ -906,6 +1083,13 @@ function renderInventoryPage(params) {
       </select>
       <input id="f-minprice" type="number" inputmode="numeric" placeholder="Min price" aria-label="Minimum price" />
       <input id="f-maxprice" type="number" inputmode="numeric" placeholder="Max price" aria-label="Maximum price" />
+      <select id="f-maxmiles" aria-label="Maximum mileage">
+        <option value="">Any mileage</option>
+        <option value="25000">Under 25,000 miles</option>
+        <option value="50000">Under 50,000 miles</option>
+        <option value="75000">Under 75,000 miles</option>
+        <option value="100000">Under 100,000 miles</option>
+      </select>
       <select id="f-sort" aria-label="Sort by">
         <option value="price-asc">Price: low to high</option>
         <option value="price-desc">Price: high to low</option>
@@ -952,19 +1136,33 @@ function renderInventoryPage(params) {
     applyFilters();
     document.querySelector('#inv-grid').scrollIntoView({ behavior: 'smooth' });
   });
-  document.querySelectorAll('.chip[data-chip]').forEach(c => c.addEventListener('click', () => applyChip(c.dataset.chip)));
-
   const f = inv.filters;
   const on = (sel, ev, fn) => { const el = document.querySelector(sel); if (el) el.addEventListener(ev, fn); };
+  // Quick pills: independent groups, toggles within a group (see
+  // the quick-pill note above applyFilters). Each writes its own
+  // filter field; syncFilterUI derives the lit pills from state.
+  document.querySelectorAll('[data-bodygroup]').forEach(c => c.addEventListener('click', () => {
+    f.bodyGroup = f.bodyGroup === c.dataset.bodygroup ? '' : c.dataset.bodygroup;
+    syncFilterUI();
+    applyFilters();
+  }));
+  document.querySelectorAll('[data-pricecap]').forEach(c => c.addEventListener('click', () => {
+    f.maxPrice = String(f.maxPrice) === c.dataset.pricecap ? '' : c.dataset.pricecap;
+    syncFilterUI();
+    applyFilters();
+  }));
+  on('[data-superduty]', 'click', () => { f.superDuty = !f.superDuty; syncFilterUI(); applyFilters(); });
+  on('[data-qclear]', 'click', () => { f.bodyGroup = ''; f.maxPrice = ''; f.superDuty = false; syncFilterUI(); applyFilters(); });
   on('#f-make', 'change', e => { f.make = e.target.value; populateModelOptions(); syncFilterUI(); applyFilters(); });
   on('#f-model', 'change', e => { f.model = e.target.value; applyFilters(); });
   on('#f-minyear', 'change', e => { f.minYear = e.target.value; applyFilters(); });
   on('#f-maxyear', 'change', e => { f.maxYear = e.target.value; applyFilters(); });
   on('#f-store', 'change', e => { f.store = e.target.value; applyFilters(); });
   on('#f-minprice', 'input', e => { f.minPrice = e.target.value; applyFilters(); });
-  on('#f-maxprice', 'input', e => { f.maxPrice = e.target.value; inv.chip = 'custom'; markChipsCustom(); applyFilters(); });
+  on('#f-maxprice', 'input', e => { f.maxPrice = e.target.value; syncFilterUI(); applyFilters(); });
+  on('#f-maxmiles', 'change', e => { f.maxMiles = e.target.value; applyFilters(); });
   on('#f-sort', 'change', e => { f.sort = e.target.value; applyFilters(); });
-  on('#f-bodyfacet', 'change', e => { f.bodyFacet = e.target.value; inv.chip = 'custom'; markChipsCustom(); syncFilterUI(); applyFilters(); });
+  on('#f-bodyfacet', 'change', e => { f.bodyFacet = e.target.value; syncFilterUI(); applyFilters(); });
   on('#f-fuel', 'change', e => { f.fuel = e.target.value; syncFilterUI(); applyFilters(); });
   on('#f-drivetrain', 'change', e => { f.drivetrain = e.target.value; syncFilterUI(); applyFilters(); });
   on('#f-thirdrow', 'change', e => { f.thirdRow = e.target.checked; syncFilterUI(); applyFilters(); });
@@ -1098,7 +1296,7 @@ function paintVehiclePage() {
   const bucket = bucketOf(v);
   wrap.innerHTML = `
   <div class="veh-wrap">
-    <a class="back-link" href="#/inventory?bucket=${bucket}">&larr; Back to ${esc(bucketLabel(bucket))}</a>
+    <a class="back-link" href="#/inventory">&larr; Back to ${esc(bucketLabel(bucket))}</a>
     <section class="vehicle-page">
       <div class="gallery">
         ${photos.length ? `<img class="gallery-main" id="veh-main" src="${esc(photos[0])}" alt="${esc(title)}" />
