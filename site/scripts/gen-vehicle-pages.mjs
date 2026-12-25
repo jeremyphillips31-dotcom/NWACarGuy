@@ -208,7 +208,7 @@ function cleanFeature(s) {
    converts when >= 80% of its letters are uppercase; tokens with
    digits (4X4, 6'4') or slashes (C/C) pass through untouched, and
    known acronyms keep their caps. */
-const TITLE_ACRONYMS = new Set(['AWD', 'FWD', 'RWD', 'GMC', 'BMW', 'XL', 'XLT', 'STX', 'GT', 'LT', 'RS', 'SS', 'RT', 'SRT', 'FX4', 'HEV', 'PHEV', 'EV', 'SLT', 'SLE', 'RTL', 'XLE', 'XSE', 'SE', 'LE', 'EX', 'LX']);
+const TITLE_ACRONYMS = new Set(['AWD', 'FWD', 'RWD', 'GMC', 'BMW', 'XL', 'XLT', 'STX', 'GT', 'LT', 'RS', 'SS', 'RT', 'SRT', 'FX4', 'HEV', 'PHEV', 'EV', 'SLT', 'SLE', 'RTL', 'XLE', 'XSE', 'SE', 'LE', 'EX', 'LX', 'LTZ', 'RST', 'RTL-E', 'CR-V', 'HR-V', 'EX-L', 'EX-T']);
 function capsFix(str) {
   if (str == null) return str;
   const s = String(str);
@@ -218,6 +218,10 @@ function capsFix(str) {
   if (upper / letters.length < 0.8) return s;
   return s.split(/(\s+)/).map(tok => {
     if (!tok.trim() || /\d/.test(tok) || tok.includes('/')) return tok;
+    // Whole-token acronym match first: hyphenated badges (RTL-E,
+    // CR-V, EX-L) never match the single-word regex below and used
+    // to render "Rtl-e" / "Cr-v" / "Ex-l".
+    if (TITLE_ACRONYMS.has(tok.toUpperCase())) return tok.toUpperCase();
     const m = tok.match(/^([^A-Za-z]*)([A-Za-z]+)([^A-Za-z]*)$/);
     if (!m) return tok.charAt(0).toUpperCase() + tok.slice(1).toLowerCase();
     const core = TITLE_ACRONYMS.has(m[2].toUpperCase()) ? m[2].toUpperCase() : m[2].charAt(0).toUpperCase() + m[2].slice(1).toLowerCase();
@@ -241,12 +245,14 @@ function normalizeVehicle(v) {
 }
 
 function guarantee(vehicle) {
-  if ((vehicle.condition || '').toLowerCase() === 'new') return 'Includes the Lewis 10-year/120,000-mile powertrain warranty.';
+  // Tier-naming lines carry the context clause (2026-12-25): the
+  // named tier is the one this vehicle's year and miles qualify for.
+  if ((vehicle.condition || '').toLowerCase() === 'new') return 'Includes the Lewis 10-year/120,000-mile powertrain warranty — the tier this vehicle\'s year and miles qualify for.';
   const mi = Number(vehicle.mileage || 0);
   if (!mi) return 'Ask me which Lewis Guarantee coverage applies.';
-  if (mi <= 50000) return 'Lewis Guarantee: 5-year/60,000-mile warranty.';
-  if (mi <= 100000) return 'Lewis Guarantee: 3-year/36,000-mile warranty.';
-  if (mi <= 150000) return 'Lewis Guarantee: 6-month/6,000-mile warranty.';
+  if (mi <= 50000) return 'Lewis Guarantee: 5-year/60,000-mile warranty — the tier this vehicle\'s year and miles qualify for.';
+  if (mi <= 100000) return 'Lewis Guarantee: 3-year/36,000-mile warranty — the tier this vehicle\'s year and miles qualify for.';
+  if (mi <= 150000) return 'Lewis Guarantee: 6-month/6,000-mile warranty — the tier this vehicle\'s year and miles qualify for.';
   return 'Ask me about available coverage options.';
 }
 
@@ -374,7 +380,16 @@ function featureList(v) {
    (2) same body class; (3) same model, then same make; (4) same
    effective condition. Candidates stay inside the subject's bucket
    (the existing pool), so condition ties are rare but ranked.
+   Second pass (2026-12-25): the rank is now one score — price
+   difference stays primary, a different body class adds a flat
+   $2,000 penalty, and mileage difference adds $0.03 per mile —
+   so a $12,629 F-350SD stops returning same-price crossovers and a
+   low-mile Maverick stops returning a 146k-mile Ram, while the
+   $6,844 Freestyle keeps its $7,999–$8,629 list (verified against
+   live data). Family and condition remain as tiebreakers.
    Mirrors similarVehicles() in site/src/main.js — keep in sync. */
+const SIMILAR_BODY_PENALTY = 2000;
+const SIMILAR_MILE_PENALTY = 0.03;
 function similarVehicles(v, all) {
   const bucket = bucketOf(v);
   const vp = effPrice(v);
@@ -382,16 +397,24 @@ function similarVehicles(v, all) {
   const vMake = (v.make || '').toLowerCase();
   const vModel = (v.model || '').toLowerCase();
   const vCond = (v.condition || '').toLowerCase();
+  const vMiles = v.mileage == null ? null : Number(v.mileage);
   const rankKey = x => {
     const p = effPrice(x);
-    const priceRank = vp == null
-      ? (p == null ? 1 : 0)
-      : (p == null ? 1e12 : Math.abs(p - vp));
-    const bodyRank = bodyStyle(x) === vBody ? 0 : 1;
+    let score;
+    if (vp == null) score = p == null ? 1 : 0;
+    else if (p == null) score = 1e12;
+    else {
+      score = Math.abs(p - vp);
+      if (bodyStyle(x) !== vBody) score += SIMILAR_BODY_PENALTY;
+      const xm = x.mileage == null ? null : Number(x.mileage);
+      if (vMiles != null && xm != null && Number.isFinite(xm)) {
+        score += Math.abs(xm - vMiles) * SIMILAR_MILE_PENALTY;
+      }
+    }
     const famRank = (vModel && (x.model || '').toLowerCase() === vModel) ? 0
       : (vMake && (x.make || '').toLowerCase() === vMake) ? 1 : 2;
     const condRank = (x.condition || '').toLowerCase() === vCond ? 0 : 1;
-    return [priceRank, bodyRank, famRank, condRank];
+    return [score, famRank, condRank];
   };
   return all
     .filter(x => x !== v && bucketOf(x) === bucket && vehicleKey(x))
@@ -508,6 +531,7 @@ function headerHTML() {
         <a href="/#/inventory">Inventory</a>
         <a href="/#/reviews">Reviews</a>
         <a href="/blog/">Blog</a>
+        <a href="/blog/qa/">Ask the Salesman</a>
         <a href="/trade">What's my trade worth?</a>
         <a href="sms:${PHONE_DIGITS}">Text Jeremy</a>
       </nav>
@@ -524,6 +548,7 @@ function headerHTML() {
     <a href="/#/inventory">Inventory</a>
     <a href="/#/reviews">Reviews</a>
     <a href="/blog/">Blog</a>
+    <a href="/blog/qa/">Ask the Salesman</a>
     <a href="/trade">What's my trade worth?</a>
     <a href="/happy-customers/">Happy Customers</a>
     <a href="sms:${PHONE_DIGITS}">Text Jeremy</a>
@@ -751,6 +776,9 @@ function renderVehiclePage(v, all, cssHref, supabaseUrl, anonKey) {
         <div class="est-field est-ratebox">Average rate for this range
           <div class="est-rate"><b id="est-rate-val">${estDefaultApr.toFixed(2)}%</b> APR</div>
         </div>
+        <label class="est-field">Your own rate (if your bank or credit union pre-approved you)
+          <input id="est-apr" type="number" inputmode="decimal" min="0" max="30" step="0.01" placeholder="APR % — overrides the range" />
+        </label>
         <label class="est-field">Loan term
           <select id="est-term">
             <option value="36">36 months</option>
@@ -765,6 +793,7 @@ function renderVehiclePage(v, all, cssHref, supabaseUrl, anonKey) {
         <div class="est-out-label">Estimated payment</div>
         <div class="est-amount" id="est-amount">$&mdash;</div>
         <div class="est-financed" id="est-financed"></div>
+        <div class="est-totals" id="est-totals"></div>
       </div>
       <p class="est-disclaimer">This is an estimate built from the numbers you put in — not a quote and not an offer. Your real payment depends on credit approval, taxes and fees, and what your trade is actually worth. I don't mark up interest rates, and I'll give you the real number in writing before you ever come in.</p>
       <a class="btn-amber" href="sms:${PHONE_DIGITS}?body=${estRealBody}">Text Jeremy for the real number</a>
@@ -779,14 +808,18 @@ function renderVehiclePage(v, all, cssHref, supabaseUrl, anonKey) {
       var payoffEl = document.getElementById('est-payoff');
       var tierEl = document.getElementById('est-tier');
       var termEl = document.getElementById('est-term');
+      var aprEl = document.getElementById('est-apr');
       var rateVal = document.getElementById('est-rate-val');
       var amtEl = document.getElementById('est-amount');
       var finEl = document.getElementById('est-financed');
+      var totEl = document.getElementById('est-totals');
       function num(el) { var v = parseFloat(el.value); return (isFinite(v) && v > 0) ? v : 0; }
       function fmt(n) { return '$' + Math.round(n).toLocaleString('en-US'); }
       function calc() {
         var opt = tierEl.options[tierEl.selectedIndex];
-        var apr = parseFloat(opt.getAttribute('data-apr')) || 0;
+        var customApr = parseFloat(aprEl.value);
+        var hasCustom = isFinite(customApr) && customApr >= 0 && aprEl.value.trim() !== '';
+        var apr = hasCustom ? customApr : (parseFloat(opt.getAttribute('data-apr')) || 0);
         rateVal.textContent = apr.toFixed(2) + '%';
         var price = num(priceEl);
         var financed = price - num(downEl) - (num(tradeEl) - num(payoffEl));
@@ -794,19 +827,24 @@ function renderVehiclePage(v, all, cssHref, supabaseUrl, anonKey) {
         if (price <= 0) {
           amtEl.textContent = '$—';
           finEl.textContent = 'Enter the vehicle price to estimate a payment.';
+          totEl.textContent = '';
           return;
         }
         if (financed <= 0) {
           amtEl.textContent = '$0';
           finEl.textContent = 'On the numbers you entered, your cash down and trade cover the price — nothing left to finance.';
+          totEl.textContent = '';
           return;
         }
         var r = apr / 100 / 12;
         var m = r > 0 ? financed * r / (1 - Math.pow(1 + r, -n)) : financed / n;
+        var total = m * n;
+        var interest = Math.max(0, total - financed);
         amtEl.textContent = fmt(m) + '/mo';
-        finEl.textContent = 'Estimated amount financed: ' + fmt(financed) + ' over ' + n + ' months at ' + apr.toFixed(2) + '% APR (the average for this credit range).';
+        finEl.textContent = 'Estimated amount financed: ' + fmt(financed) + ' over ' + n + ' months at ' + apr.toFixed(2) + '% APR' + (hasCustom ? ' (the rate you entered).' : ' (the average for this credit range).');
+        totEl.textContent = 'Total interest ' + fmt(interest) + ' — total repaid ' + fmt(total) + ' over the ' + n + '-month term.';
       }
-      [priceEl, downEl, tradeEl, payoffEl, tierEl, termEl].forEach(function (el) {
+      [priceEl, downEl, tradeEl, payoffEl, tierEl, termEl, aprEl].forEach(function (el) {
         el.addEventListener('input', calc);
         el.addEventListener('change', calc);
       });
@@ -913,6 +951,59 @@ function renderVehiclePage(v, all, cssHref, supabaseUrl, anonKey) {
     })();
     </script>` : '';
 
+  /* Out-the-door text capture (2026-12-25): ONE mobile-number field
+     and nothing else — no name, no email. The Worker route records
+     a lead and texts JEREMY; he texts the shopper personally, so
+     the shopper gets no automated text. Same block lives in the SPA
+     vehicle view (site/src/main.js) — keep the copy in sync. */
+  const captureBlock = `
+    <section class="otd">
+      <h2>Want the out-the-door number in writing?</h2>
+      <form class="otd-form" novalidate>
+        <label class="otd-label">Your mobile number
+          <input class="otd-phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="(479) 555-0123" required />
+        </label>
+        <button class="btn-amber" type="submit">Text it to me</button>
+      </form>
+      <p class="otd-disclosure">I'll text you the number for this vehicle myself. No lists, no robocalls — a text from me.</p>
+      <p class="otd-msg" role="status"></p>
+    </section>
+    <script>
+    (function () {
+      var form = document.querySelector('.otd-form');
+      if (!form) return;
+      var input = form.querySelector('.otd-phone');
+      var msg = document.querySelector('.otd-msg');
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var digits = (input.value || '').replace(/\\D/g, '');
+        if (digits.length === 11 && digits.charAt(0) === '1') digits = digits.slice(1);
+        if (digits.length !== 10) { msg.textContent = "That number doesn't look complete — check it and try again."; return; }
+        var btn = form.querySelector('button');
+        btn.disabled = true;
+        msg.textContent = 'Sending...';
+        fetch('https://nwa-inventory-importer.jeremyphillips31.workers.dev/text-me-the-number', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ phone: digits, stock_or_key: ${JSON.stringify(key)}, page: location.href })
+        }).then(function (r) {
+          return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, j: j }; });
+        }).then(function (res) {
+          if (res.ok && res.j && res.j.ok) {
+            form.style.display = 'none';
+            msg.textContent = "Got it — I'll text you the number myself. — Jeremy";
+          } else {
+            btn.disabled = false;
+            msg.textContent = (res.j && res.j.error) ? res.j.error : 'Something went wrong — text me at ${PHONE} and I will send it myself.';
+          }
+        }).catch(function () {
+          btn.disabled = false;
+          msg.textContent = 'Something went wrong — text me at ${PHONE} and I will send it myself.';
+        });
+      });
+    })();
+    </script>`;
+
   const gallery = photos.length
     ? `<img class="gallery-main" src="${esc(photos[0])}" alt="${esc(title)}" />
         ${photos.length > 1 ? `<div class="thumbs-static">${photos.slice(1).map(u => `<img src="${esc(u)}" alt="${esc(title)}" loading="lazy" />`).join('')}</div>` : ''}`
@@ -983,6 +1074,15 @@ ${JSON.stringify(jsonld, null, 2)}
       .est-out-label { font-size: 13px; font-weight: 700; letter-spacing: .4px; text-transform: uppercase; color: var(--muted); }
       .est-amount { font-size: 34px; font-weight: 800; line-height: 1.15; }
       .est-financed { color: var(--muted); font-size: 14px; margin-top: 2px; }
+      .est-totals { color: var(--muted); font-size: 14px; margin-top: 4px; }
+      /* Out-the-door text capture: compact card, one field. */
+      .otd { margin-top: 28px; border: 1px solid var(--line); border-radius: var(--radius, 12px); padding: 22px; background: var(--bg-soft); }
+      .otd h2 { margin: 0 0 12px; font-size: 22px; }
+      .otd-form { display: flex; gap: 12px; align-items: end; flex-wrap: wrap; }
+      .otd-label { display: flex; flex-direction: column; gap: 6px; font-size: 13.5px; font-weight: 700; color: var(--ink-soft); flex: 1; min-width: 220px; }
+      .otd-phone { font: inherit; font-weight: 600; padding: 11px 12px; border: 1px solid var(--line); border-radius: 9px; background: #fff; color: var(--ink); width: 100%; }
+      .otd-disclosure { margin: 12px 0 0; color: var(--muted); font-size: 14px; line-height: 1.5; }
+      .otd-msg { margin: 10px 0 0; font-size: 14.5px; font-weight: 700; }
       .est-disclaimer { font-size: 14.5px; line-height: 1.55; margin: 16px 0 14px; }
       .est-source { font-size: 12px; color: var(--muted); line-height: 1.5; margin: 14px 0 0; }
       @media (max-width: 640px) { .est-grid { grid-template-columns: 1fr; } }
@@ -1048,6 +1148,7 @@ ${JSON.stringify(jsonld, null, 2)}
         <p class="static-note">Shopping on the live site? <a href="/#/vehicle/${encodeURIComponent(appKey(v) || key)}">Open this vehicle in the full NWA Car Guy inventory</a> — or <a href="/#/inventory">browse everything on the ground</a>.</p>
       </div>
     </section>
+    ${captureBlock}
     ${walkaround}
     ${estimator}
     ${feats.length ? `

@@ -816,19 +816,47 @@ function normalizeUsPhone(raw) {
   return `+1${digits}`;
 }
 
+// Dealership holidays count as non-working days for the appraisal
+// promise, same as Sundays: New Year's Day (Jan 1), Independence Day
+// (Jul 4), Thanksgiving (4th Thursday of November), Christmas Day
+// (Dec 25). Dates are America/Chicago calendar dates. Saturdays stay
+// working days. Mirrors isCtHoliday() in site/src/main.js.
+function isCtHoliday(year, month, day, weekday) {
+  if (month === 1 && day === 1) return true;   // New Year's Day
+  if (month === 7 && day === 4) return true;   // Independence Day
+  if (month === 12 && day === 25) return true; // Christmas Day
+  if (month === 11 && weekday === 'Thu' && day >= 22 && day <= 28) return true; // Thanksgiving
+  return false;
+}
+
 // Mirrors timingPromise() in site/src/main.js — same America/Chicago
-// rules (no appraisals Sundays or after 6 PM) and the same wording.
+// rules (no appraisals Sundays, dealership holidays, or after 6 PM)
+// and the same wording.
 function tradeTimingPromise(now = new Date()) {
   const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'America/Chicago', weekday: 'short', hour: 'numeric', hour12: false
+    timeZone: 'America/Chicago', weekday: 'short', hour: 'numeric', hour12: false,
+    year: 'numeric', month: 'numeric', day: 'numeric'
   }).formatToParts(now);
-  const weekday = parts.find(p => p.type === 'weekday').value; // Sun, Mon, ...
-  const hour = Number(parts.find(p => p.type === 'hour').value) % 24;
-  if (weekday === 'Sun') return 'first thing Monday morning';
-  if (hour >= 18) {
-    return weekday === 'Sat' ? 'first thing Monday morning' : 'first thing tomorrow morning';
+  const get = t => parts.find(p => p.type === t).value;
+  const weekday = get('weekday'); // Sun, Mon, ...
+  const hour = Number(get('hour')) % 24;
+  const year = Number(get('year')), month = Number(get('month')), day = Number(get('day'));
+  const workingToday = weekday !== 'Sun' && !isCtHoliday(year, month, day, weekday);
+  if (workingToday && hour < 18) return 'by the end of today';
+  // Roll forward one Chicago calendar day at a time to the next
+  // working day, keeping the established phrasing pattern.
+  const WD = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const FULL = { Mon: 'Monday', Tue: 'Tuesday', Wed: 'Wednesday', Thu: 'Thursday', Fri: 'Friday', Sat: 'Saturday' };
+  const cursor = new Date(Date.UTC(year, month - 1, day));
+  for (let i = 0; i < 10; i++) {
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+    const y = cursor.getUTCFullYear(), m = cursor.getUTCMonth() + 1, d = cursor.getUTCDate();
+    const wd = WD[cursor.getUTCDay()];
+    if (wd === 'Sun' || isCtHoliday(y, m, d, wd)) continue;
+    if (i === 0 && wd !== 'Mon') return 'first thing tomorrow morning';
+    return `first thing ${FULL[wd]} morning`;
   }
-  return 'by the end of today';
+  return 'first thing tomorrow morning';
 }
 
 async function sendLeadTextAck(env, body) {
@@ -995,6 +1023,84 @@ async function sendCardSaveAlert(env, body) {
   const sent = await sendTwilioText(env, JEREMY_ALERT_TO, text);
   if (sent.status !== 200) return sent;
   return { status: 200, payload: { alerted: true, sid: sent.payload.sid } };
+}
+
+/* --------------------------------------------- text-me-the-number
+   POST /text-me-the-number: the "Want the out-the-door number in
+   writing?" block on every vehicle page (static + SPA) posts here
+   with { phone, stock_or_key, page }. The shopper asked for exactly
+   one thing — a personal text from Jeremy with the out-the-door
+   number — so this endpoint sends NO text to the customer. It
+   records a lead (source 'text-the-number') and sends Jeremy ONE
+   alert text naming the vehicle and the requester's number; he
+   texts them himself. Gates, all checked BEFORE any Twilio call:
+   - the phone must normalize to a US 10-digit number;
+   - the named vehicle must exist and be active (looked up by stock
+     number, or by VIN / VIN last-8 for stockless units);
+   - rate limits read from the leads table (last 24h, this source):
+     max 1 request per phone per vehicle per day, max 3 per phone
+     per day, and a global burst cap of 20 per hour across all
+     phones (past the cap, requests 429 and nothing is recorded). */
+async function sendTextMeTheNumber(env, body) {
+  const to = normalizeUsPhone(body && body.phone);
+  if (!to) return { status: 400, payload: { error: 'a valid US mobile number is required' } };
+  const key = String((body && body.stock_or_key) || '').trim();
+  if (!/^[A-Za-z0-9-]{4,20}$/.test(key)) {
+    return { status: 400, payload: { error: 'stock_or_key required' } };
+  }
+  const page = String((body && body.page) || '').slice(0, 200);
+  let vrows;
+  try {
+    vrows = await sbFetch(env, `/rest/v1/vehicles?select=stock_number,vin,year,make,model,trim,price&is_active=eq.true&or=(stock_number.eq.${encodeURIComponent(key)},vin.like.*${encodeURIComponent(key)})&limit=10`);
+  } catch (e) {
+    return { status: 502, payload: { error: `vehicle check failed: ${String(e && e.message || e).slice(0, 160)}` } };
+  }
+  const vehicle = (Array.isArray(vrows) ? vrows : []).find(r =>
+    r.stock_number === key || (r.vin && (r.vin === key || r.vin.endsWith(key))));
+  if (!vehicle) return { status: 404, payload: { error: 'vehicle not found' } };
+  const now = Date.now();
+  const since24 = new Date(now - 24 * 3600 * 1000).toISOString();
+  let leads;
+  try {
+    leads = await sbFetch(env, `/rest/v1/leads?select=phone,vehicle_vin,stock_number,created_at&source=eq.text-the-number&created_at=gte.${encodeURIComponent(since24)}&order=created_at.desc&limit=500`);
+  } catch (e) {
+    return { status: 502, payload: { error: `rate-limit check failed: ${String(e && e.message || e).slice(0, 160)}` } };
+  }
+  const recent = Array.isArray(leads) ? leads : [];
+  const mine = recent.filter(l => normalizeUsPhone(l.phone) === to);
+  if (mine.some(l => (vehicle.stock_number && l.stock_number === vehicle.stock_number) ||
+                      (vehicle.vin && l.vehicle_vin === vehicle.vin))) {
+    return { status: 429, payload: { error: 'already requested for this vehicle today' } };
+  }
+  if (mine.length >= 3) {
+    return { status: 429, payload: { error: 'daily request limit reached for this number' } };
+  }
+  const lastHour = recent.filter(r => Date.parse(r.created_at) >= now - 3600 * 1000).length;
+  if (lastHour >= 20) {
+    return { status: 429, payload: { error: 'too many requests right now — try again shortly' } };
+  }
+  const label = [vehicle.year, vehicle.make, vehicle.model, vehicle.trim].filter(Boolean).join(' ');
+  const message = `Out-the-door number requested from the vehicle page${page ? ` (${page})` : ''}. Jeremy texts this number himself — no automated text was sent to the customer.`;
+  try {
+    await sbFetch(env, '/rest/v1/leads', {
+      method: 'POST',
+      headers: { Prefer: 'return=representation' },
+      body: JSON.stringify({
+        name: null, phone: to, email: null,
+        vehicle_vin: vehicle.vin || null,
+        stock_number: vehicle.stock_number || null,
+        message, source: 'text-the-number', intent: 'buy',
+        text_consent: true, status: 'new'
+      })
+    });
+  } catch (e) {
+    return { status: 502, payload: { error: `lead insert failed: ${String(e && e.message || e).slice(0, 160)}` } };
+  }
+  const pretty = to.replace(/^\+1(\d{3})(\d{3})(\d{4})$/, '($1) $2-$3');
+  const text = `Text-me-the-number: ${label}${vehicle.stock_number ? ` (stock ${vehicle.stock_number})` : ''} — text the out-the-door number to ${pretty} yourself. They asked from the vehicle page; no automated text was sent.`;
+  const sent = await sendTwilioText(env, JEREMY_ALERT_TO, text);
+  if (sent.status !== 200) return sent;
+  return { status: 200, payload: { ok: true } };
 }
 
 /* ------------------------------------------------- photo verification
@@ -1963,6 +2069,10 @@ async function backfillSeenClock(env, maxPatches = 35) {
   return { scanned, mismatched, patched, remaining: mismatched - patched };
 }
 
+// Named export for the test suites (the Worker runtime only uses the
+// default export below).
+export { tradeTimingPromise };
+
 export default {
   async scheduled(event, env, ctx) {
     const part = CRON_PARTS[event.cron];
@@ -2273,6 +2383,35 @@ export default {
       try {
         const body = await request.json().catch(() => ({}));
         const { status, payload } = await sendCardSaveAlert(env, body);
+        return Response.json(payload, { status, headers: cors });
+      } catch (e) {
+        return Response.json({ error: String(e && e.message || e).slice(0, 200) }, { status: 500, headers: cors });
+      }
+    }
+    // /text-me-the-number is called cross-origin from the vehicle
+    // pages (static + SPA) when a shopper asks for the out-the-door
+    // number in writing. CORS like /lead-alert. There is no shared
+    // secret; the gates are inside sendTextMeTheNumber (valid US
+    // phone, vehicle exists and is active, per-phone/per-vehicle
+    // daily caps plus an hourly burst cap) and every gate failure
+    // answers 4xx without touching Twilio. The customer is never
+    // texted by the Worker — Jeremy texts them personally.
+    if (request.method === 'OPTIONS' && url.pathname === '/text-me-the-number') {
+      return new Response(null, {
+        status: 204,
+        headers: {
+          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Allow-Methods': 'POST, OPTIONS',
+          'Access-Control-Allow-Headers': 'content-type',
+          'Access-Control-Max-Age': '86400'
+        }
+      });
+    }
+    if (request.method === 'POST' && url.pathname === '/text-me-the-number') {
+      const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'content-type' };
+      try {
+        const body = await request.json().catch(() => ({}));
+        const { status, payload } = await sendTextMeTheNumber(env, body);
         return Response.json(payload, { status, headers: cors });
       } catch (e) {
         return Response.json({ error: String(e && e.message || e).slice(0, 200) }, { status: 500, headers: cors });

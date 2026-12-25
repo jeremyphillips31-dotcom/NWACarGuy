@@ -265,8 +265,12 @@ function photoBodyStyle(text) {
 }
 
 function isSuperDuty(vehicle) {
-  const hay = `${(vehicle.title || '').toLowerCase()} ${(vehicle.model || '').toLowerCase()}`;
-  return hay.includes('super duty') || /f-250|f-350|f-450/.test(hay);
+  /* Tightened 2026-12-25: match on model + trim only. The old
+     version also read the raw feed title, which is how non-Super
+     Duty trucks leaked into "super duty" results; it also missed
+     the F-550SD entirely (the regex stopped at f-450). */
+  const hay = `${(vehicle.model || '').toLowerCase()} ${(vehicle.trim || '').toLowerCase()}`;
+  return hay.includes('super duty') || /f-(250|350|450|550)/.test(hay);
 }
 
 /* -------------------------------------- data correction layer
@@ -323,7 +327,7 @@ function cleanFeature(s) {
 /* ALL-CAPS feed strings render in title case (conservative:
    >= 80% uppercase letters, digit/slash tokens untouched,
    acronyms preserved). Mirrors capsFix() in the generator. */
-const TITLE_ACRONYMS = new Set(['AWD', 'FWD', 'RWD', 'GMC', 'BMW', 'XL', 'XLT', 'STX', 'GT', 'LT', 'RS', 'SS', 'RT', 'SRT', 'FX4', 'HEV', 'PHEV', 'EV', 'SLT', 'SLE', 'RTL', 'XLE', 'XSE', 'SE', 'LE', 'EX', 'LX']);
+const TITLE_ACRONYMS = new Set(['AWD', 'FWD', 'RWD', 'GMC', 'BMW', 'XL', 'XLT', 'STX', 'GT', 'LT', 'RS', 'SS', 'RT', 'SRT', 'FX4', 'HEV', 'PHEV', 'EV', 'SLT', 'SLE', 'RTL', 'XLE', 'XSE', 'SE', 'LE', 'EX', 'LX', 'LTZ', 'RST', 'RTL-E', 'CR-V', 'HR-V', 'EX-L', 'EX-T']);
 function capsFix(str) {
   if (str == null) return str;
   const s = String(str);
@@ -333,6 +337,10 @@ function capsFix(str) {
   if (upper / letters.length < 0.8) return s;
   return s.split(/(\s+)/).map(tok => {
     if (!tok.trim() || /\d/.test(tok) || tok.includes('/')) return tok;
+    // Whole-token acronym match first: hyphenated badges (RTL-E,
+    // CR-V, EX-L) never match the single-word regex below and used
+    // to render "Rtl-e" / "Cr-v" / "Ex-l".
+    if (TITLE_ACRONYMS.has(tok.toUpperCase())) return tok.toUpperCase();
     const m = tok.match(/^([^A-Za-z]*)([A-Za-z]+)([^A-Za-z]*)$/);
     if (!m) return tok.charAt(0).toUpperCase() + tok.slice(1).toLowerCase();
     const core = TITLE_ACRONYMS.has(m[2].toUpperCase()) ? m[2].toUpperCase() : m[2].charAt(0).toUpperCase() + m[2].slice(1).toLowerCase();
@@ -372,12 +380,14 @@ function normalizeVehicle(v) {
 }
 
 function guarantee(vehicle) {
-  if ((vehicle.condition || '').toLowerCase() === 'new') return 'Includes the Lewis 10-year/120,000-mile powertrain warranty.';
+  // Tier-naming lines carry the context clause (2026-12-25): the
+  // named tier is the one this vehicle's year and miles qualify for.
+  if ((vehicle.condition || '').toLowerCase() === 'new') return 'Includes the Lewis 10-year/120,000-mile powertrain warranty — the tier this vehicle\'s year and miles qualify for.';
   const mi = Number(vehicle.mileage || 0);
   if (!mi) return 'Ask me which Lewis Guarantee coverage applies.';
-  if (mi <= 50000) return 'Lewis Guarantee: 5-year/60,000-mile warranty.';
-  if (mi <= 100000) return 'Lewis Guarantee: 3-year/36,000-mile warranty.';
-  if (mi <= 150000) return 'Lewis Guarantee: 6-month/6,000-mile warranty.';
+  if (mi <= 50000) return 'Lewis Guarantee: 5-year/60,000-mile warranty — the tier this vehicle\'s year and miles qualify for.';
+  if (mi <= 100000) return 'Lewis Guarantee: 3-year/36,000-mile warranty — the tier this vehicle\'s year and miles qualify for.';
+  if (mi <= 150000) return 'Lewis Guarantee: 6-month/6,000-mile warranty — the tier this vehicle\'s year and miles qualify for.';
   return 'Ask me about available coverage options.';
 }
 
@@ -391,6 +401,7 @@ function headerHTML() {
         <a href="#/inventory">Inventory</a>
         <a href="#/reviews">Reviews</a>
         <a href="/blog/">Blog</a>
+        <a href="/blog/qa/">Ask the Salesman</a>
         <a href="#/trade">What's my trade worth?</a>
         <a href="${smsHref}">Text Jeremy</a>
       </nav>
@@ -407,6 +418,7 @@ function headerHTML() {
     <a href="#/inventory">Inventory</a>
     <a href="#/reviews">Reviews</a>
     <a href="/blog/">Blog</a>
+    <a href="/blog/qa/">Ask the Salesman</a>
     <a href="#/trade">What's my trade worth?</a>
     <a href="/happy-customers/">Happy Customers</a>
     <a href="${smsHref}">Text Jeremy</a>
@@ -830,7 +842,10 @@ function applyFilters() {
   const querySquished = query.replace(/[-\s]/g, '');
   inv.bucketList = currentBucketList();
   const poolA = inv.bucketList.filter(v => {
-    const text = decodeEntities(`${v.year || ''} ${v.make || ''} ${v.model || ''} ${v.trim || ''} ${v.stock_number || ''} ${v.exterior_color || ''}`).toLowerCase();
+    /* Keyword search matches title fields only — year, make, model,
+       trim, stock number (2026-12-25 tightening: exterior color and
+       other descriptive text no longer pull in stray matches). */
+    const text = decodeEntities(`${v.year || ''} ${v.make || ''} ${v.model || ''} ${v.trim || ''} ${v.stock_number || ''}`).toLowerCase();
     /* Search matching: the raw substring, a punctuation-squished
        substring (so "f250", "F-250" and "f 250" all match the
        feed's "F-250SD"), and the Super Duty alias ("super duty"
@@ -1121,6 +1136,12 @@ function renderHome() {
     </div>
   </section>
 
+  <section class="reviews-strip">
+    <span class="strip-stars" role="img" aria-label="Rated ${reviewsData.googleRating} out of 5 stars"><span class="strip-stars-bg">★★★★★</span><span class="strip-stars-fill" style="width:${(reviewsData.googleRating / 5) * 100}%">★★★★★</span></span>
+    <p class="reviews-strip-text"><strong>${reviewsData.googleRating} stars</strong> across ${reviewsData.googleReviewCount.toLocaleString()} Google reviews — ${reviewsData.jeremyReviewCount} customers name Jeremy in theirs.</p>
+    <a class="reviews-strip-link" href="#/reviews">Read the reviews &rarr;</a>
+  </section>
+
   ${BUCKETS.map(b => `
   <section class="featured-row">
     <div class="row-head">
@@ -1393,6 +1414,14 @@ function specRows(v) {
    make; (4) same effective condition. Candidates stay inside the
    subject's bucket, as before. Mirrors similarVehicles() in
    site/scripts/gen-vehicle-pages.mjs — keep in sync. */
+/* Similar-vehicle scoring, second pass (2026-12-25): one score —
+   price difference stays primary, a different body class adds a
+   flat $2,000 penalty, and mileage difference adds $0.03 per mile.
+   Family and condition remain as tiebreakers. Mirrors
+   similarVehicles() in scripts/gen-vehicle-pages.mjs — keep in
+   sync. */
+const SIMILAR_BODY_PENALTY = 2000;
+const SIMILAR_MILE_PENALTY = 0.03;
 function similarVehicles(v) {
   const bucket = bucketOf(v);
   const vp = effPrice(v);
@@ -1400,16 +1429,24 @@ function similarVehicles(v) {
   const vMake = (v.make || '').toLowerCase();
   const vModel = (v.model || '').toLowerCase();
   const vCond = (v.condition || '').toLowerCase();
+  const vMiles = v.mileage == null ? null : Number(v.mileage);
   const rankKey = x => {
     const p = effPrice(x);
-    const priceRank = vp == null
-      ? (p == null ? 1 : 0)
-      : (p == null ? 1e12 : Math.abs(p - vp));
-    const bodyRank = bodyStyle(x) === vBody ? 0 : 1;
+    let score;
+    if (vp == null) score = p == null ? 1 : 0;
+    else if (p == null) score = 1e12;
+    else {
+      score = Math.abs(p - vp);
+      if (bodyStyle(x) !== vBody) score += SIMILAR_BODY_PENALTY;
+      const xm = x.mileage == null ? null : Number(x.mileage);
+      if (vMiles != null && xm != null && Number.isFinite(xm)) {
+        score += Math.abs(xm - vMiles) * SIMILAR_MILE_PENALTY;
+      }
+    }
     const famRank = (vModel && (x.model || '').toLowerCase() === vModel) ? 0
       : (vMake && (x.make || '').toLowerCase() === vMake) ? 1 : 2;
     const condRank = (x.condition || '').toLowerCase() === vCond ? 0 : 1;
-    return [priceRank, bodyRank, famRank, condRank];
+    return [score, famRank, condRank];
   };
   return inv.vehicles
     .filter(x => x !== v && bucketOf(x) === bucket)
@@ -1430,6 +1467,280 @@ function findVehicle(key) {
   return inv.vehicles.find(x => (x.stock_number || '').toLowerCase() === k)
     || inv.vehicles.find(x => (x.vin || '').toLowerCase() === k)
     || null;
+}
+
+/* ------------------------------------- vehicle-view parity blocks
+   (Wave 2, 2026-12-25: the SPA vehicle view gains the three blocks
+   the static vehicle pages already had — payment estimator, virtual
+   walkaround, sticky mobile action bar — plus the out-the-door
+   text capture both surfaces share. Markup, math and copy mirror
+   renderVehiclePage() in scripts/gen-vehicle-pages.mjs; the static
+   pages run theirs as inline scripts, the SPA wires the same logic
+   from paintVehiclePage because innerHTML scripts never execute.) */
+
+/* Payment estimator credit tiers: average auto-loan APRs by credit
+   range from Experian's State of the Automotive Finance Market,
+   Q3 2025 (VantageScore bands) — national AVERAGES, never an offer
+   and never a dealer-supplied rate. Mirrors ESTIMATOR_TIERS in the
+   generator — keep in sync. */
+const ESTIMATOR_TIERS = [
+  { id: 'excellent', label: 'Excellent', range: '781–850', newApr: 4.88, usedApr: 7.43 },
+  { id: 'good', label: 'Good', range: '661–780', newApr: 6.51, usedApr: 9.65 },
+  { id: 'average', label: 'Average', range: '601–660', newApr: 9.77, usedApr: 14.11 },
+  { id: 'fair', label: 'Fair', range: '501–600', newApr: 13.34, usedApr: 19.00 },
+  { id: 'building', label: 'Building credit', range: '300–500', newApr: 15.85, usedApr: 21.60 }
+];
+const ESTIMATOR_SOURCE = 'Experian, State of the Automotive Finance Market, Q3 2025';
+const TEXT_ME_NUMBER_URL = 'https://nwa-inventory-importer.jeremyphillips31.workers.dev/text-me-the-number';
+
+function estimatorHTML(v, price, title, stockTag) {
+  const isUsed = bucketOf(v) === 'used';
+  const options = ESTIMATOR_TIERS.map(t => {
+    const apr = isUsed ? t.usedApr : t.newApr;
+    return `<option value="${t.id}" data-apr="${apr}"${t.id === 'average' ? ' selected' : ''}>${t.label} (${t.range})</option>`;
+  }).join('');
+  const def = ESTIMATOR_TIERS.find(t => t.id === 'average');
+  const defApr = isUsed ? def.usedApr : def.newApr;
+  const realBody = encodeURIComponent(`Hi Jeremy, I ran the payment estimator on the ${title} (${stockTag}) — can you give me the real number on it?`);
+  return `
+    <section class="estimator" id="estimator">
+      <h2>Estimate your payment</h2>
+      <p class="est-intro">Run your own numbers on this vehicle. Everything you type stays on this page — nothing is sent or saved anywhere.</p>
+      <div class="est-grid">
+        <label class="est-field">Vehicle price
+          <input id="d-est-price" type="number" inputmode="decimal" min="0" step="any" value="${price != null ? price : ''}" placeholder="Enter price" />
+        </label>
+        <label class="est-field">Cash down
+          <input id="d-est-down" type="number" inputmode="decimal" min="0" step="any" value="0" />
+        </label>
+        <label class="est-field">Trade-in value
+          <input id="d-est-trade" type="number" inputmode="decimal" min="0" step="any" value="0" />
+        </label>
+        <label class="est-field">Payoff on your trade (what you still owe)
+          <input id="d-est-payoff" type="number" inputmode="decimal" min="0" step="any" value="0" />
+        </label>
+        <label class="est-field">Your credit range
+          <select id="d-est-tier">${options}</select>
+        </label>
+        <div class="est-field est-ratebox">Average rate for this range
+          <div class="est-rate"><b id="d-est-rate-val">${defApr.toFixed(2)}%</b> APR</div>
+        </div>
+        <label class="est-field">Your own rate (if your bank or credit union pre-approved you)
+          <input id="d-est-apr" type="number" inputmode="decimal" min="0" max="30" step="0.01" placeholder="APR % — overrides the range" />
+        </label>
+        <label class="est-field">Loan term
+          <select id="d-est-term">
+            <option value="36">36 months</option>
+            <option value="48">48 months</option>
+            <option value="60" selected>60 months</option>
+            <option value="72">72 months</option>
+            <option value="84">84 months</option>
+          </select>
+        </label>
+      </div>
+      <div class="est-out">
+        <div class="est-out-label">Estimated payment</div>
+        <div class="est-amount" id="d-est-amount">$&mdash;</div>
+        <div class="est-financed" id="d-est-financed"></div>
+        <div class="est-totals" id="d-est-totals"></div>
+      </div>
+      <p class="est-disclaimer">This is an estimate built from the numbers you put in — not a quote and not an offer. Your real payment depends on credit approval, taxes and fees, and what your trade is actually worth. I don't mark up interest rates, and I'll give you the real number in writing before you ever come in.</p>
+      <a class="btn-amber" href="${smsHref}?body=${realBody}">Text Jeremy for the real number</a>
+      <p class="est-source">Rates are national averages by credit range for ${isUsed ? 'used' : 'new'}-car loans — ${ESTIMATOR_SOURCE}. Averages are not an offer of credit; your actual rate comes from the lender.</p>
+    </section>`;
+}
+
+function captureHTML() {
+  return `
+    <section class="otd">
+      <h2>Want the out-the-door number in writing?</h2>
+      <form class="otd-form" id="d-otd-form" novalidate>
+        <label class="otd-label">Your mobile number
+          <input class="otd-phone" id="d-otd-phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="(479) 555-0123" required />
+        </label>
+        <button class="btn-amber" type="submit">Text it to me</button>
+      </form>
+      <p class="otd-disclosure">I'll text you the number for this vehicle myself. No lists, no robocalls — a text from me.</p>
+      <p class="otd-msg" id="d-otd-msg" role="status"></p>
+    </section>`;
+}
+
+const WA_MIN_PHOTOS = 6;
+function walkaroundHTML(photos, title) {
+  if (photos.length < WA_MIN_PHOTOS) return '';
+  return `
+    <section class="walkaround" id="walkaround">
+      <h2>Virtual Walkaround</h2>
+      <p class="wa-intro">Take the tour — every photo of this vehicle, in the order the gallery runs. Press play and let it walk you around, or tap the photo: right side for the next one, left side to go back.</p>
+      <div class="wa-stage" id="d-wa-stage" tabindex="0" role="button" aria-label="Virtual walkaround viewer. Activate the Next and Back buttons, tap the photo, or use the arrow keys to move through the photos.">
+        <img id="d-wa-img" src="${esc(photos[0])}" alt="${esc(title)} — walkaround photo 1 of ${photos.length}" />
+        <div class="wa-caption" id="d-wa-caption"></div>
+        <div class="wa-progress"><span id="d-wa-bar"></span></div>
+      </div>
+      <div class="wa-controls">
+        <button type="button" class="btn-ghost" id="d-wa-prev">&larr; Back</button>
+        <button type="button" class="btn-amber" id="d-wa-play">Play</button>
+        <button type="button" class="btn-ghost" id="d-wa-next">Next &rarr;</button>
+      </div>
+    </section>`;
+}
+
+/* Wiring for the three blocks above — the SPA counterpart of the
+   static pages' inline scripts, behavior-identical. */
+function wireVehicleExtras(v, photos, title) {
+  /* Estimator */
+  const priceEl = document.querySelector('#d-est-price');
+  if (priceEl) {
+    const downEl = document.querySelector('#d-est-down');
+    const tradeEl = document.querySelector('#d-est-trade');
+    const payoffEl = document.querySelector('#d-est-payoff');
+    const tierEl = document.querySelector('#d-est-tier');
+    const termEl = document.querySelector('#d-est-term');
+    const aprEl = document.querySelector('#d-est-apr');
+    const rateVal = document.querySelector('#d-est-rate-val');
+    const amtEl = document.querySelector('#d-est-amount');
+    const finEl = document.querySelector('#d-est-financed');
+    const totEl = document.querySelector('#d-est-totals');
+    const num = el => { const n = parseFloat(el.value); return (isFinite(n) && n > 0) ? n : 0; };
+    const fmt = n => '$' + Math.round(n).toLocaleString('en-US');
+    const calc = () => {
+      const opt = tierEl.options[tierEl.selectedIndex];
+      const customApr = parseFloat(aprEl.value);
+      const hasCustom = isFinite(customApr) && customApr >= 0 && aprEl.value.trim() !== '';
+      const apr = hasCustom ? customApr : (parseFloat(opt.getAttribute('data-apr')) || 0);
+      rateVal.textContent = apr.toFixed(2) + '%';
+      const price = num(priceEl);
+      const financed = price - num(downEl) - (num(tradeEl) - num(payoffEl));
+      const n = parseInt(termEl.value, 10) || 60;
+      if (price <= 0) {
+        amtEl.textContent = '$—';
+        finEl.textContent = 'Enter the vehicle price to estimate a payment.';
+        totEl.textContent = '';
+        return;
+      }
+      if (financed <= 0) {
+        amtEl.textContent = '$0';
+        finEl.textContent = 'On the numbers you entered, your cash down and trade cover the price — nothing left to finance.';
+        totEl.textContent = '';
+        return;
+      }
+      const r = apr / 100 / 12;
+      const m = r > 0 ? financed * r / (1 - Math.pow(1 + r, -n)) : financed / n;
+      const total = m * n;
+      const interest = Math.max(0, total - financed);
+      amtEl.textContent = fmt(m) + '/mo';
+      finEl.textContent = 'Estimated amount financed: ' + fmt(financed) + ' over ' + n + ' months at ' + apr.toFixed(2) + '% APR' + (hasCustom ? ' (the rate you entered).' : ' (the average for this credit range).');
+      totEl.textContent = 'Total interest ' + fmt(interest) + ' — total repaid ' + fmt(total) + ' over the ' + n + '-month term.';
+    };
+    [priceEl, downEl, tradeEl, payoffEl, tierEl, termEl, aprEl].forEach(el => {
+      el.addEventListener('input', calc);
+      el.addEventListener('change', calc);
+    });
+    calc();
+  }
+
+  /* Out-the-door capture */
+  const form = document.querySelector('#d-otd-form');
+  if (form) {
+    const input = document.querySelector('#d-otd-phone');
+    const msg = document.querySelector('#d-otd-msg');
+    form.addEventListener('submit', e => {
+      e.preventDefault();
+      let digits = (input.value || '').replace(/\D/g, '');
+      if (digits.length === 11 && digits.charAt(0) === '1') digits = digits.slice(1);
+      if (digits.length !== 10) { msg.textContent = "That number doesn't look complete — check it and try again."; return; }
+      const btn = form.querySelector('button');
+      btn.disabled = true;
+      msg.textContent = 'Sending...';
+      fetch(TEXT_ME_NUMBER_URL, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ phone: digits, stock_or_key: v.stock_number || (v.vin ? String(v.vin).slice(-8) : ''), page: location.href })
+      }).then(r => r.json().catch(() => ({})).then(j => ({ ok: r.ok, j })))
+        .then(res => {
+          if (res.ok && res.j && res.j.ok) {
+            form.style.display = 'none';
+            msg.textContent = "Got it — I'll text you the number myself. — Jeremy";
+          } else {
+            btn.disabled = false;
+            msg.textContent = (res.j && res.j.error) ? res.j.error : `Something went wrong — text me at ${PHONE} and I will send it myself.`;
+          }
+        })
+        .catch(() => {
+          btn.disabled = false;
+          msg.textContent = `Something went wrong — text me at ${PHONE} and I will send it myself.`;
+        });
+    });
+  }
+
+  /* Virtual walkaround */
+  const stage = document.querySelector('#d-wa-stage');
+  if (stage) {
+    const LABELS = photos.map((_, i) => i === 0 ? 'Front 3/4 view' : i === 1 ? 'Exterior view' : '');
+    const img = document.querySelector('#d-wa-img');
+    const cap = document.querySelector('#d-wa-caption');
+    const bar = document.querySelector('#d-wa-bar');
+    const playBtn = document.querySelector('#d-wa-play');
+    let idx = 0, timer = null, started = false;
+    const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const caption = i => {
+      const base = 'Photo ' + (i + 1) + ' of ' + photos.length;
+      return LABELS[i] ? LABELS[i] + ' · ' + base : base;
+    };
+    const show = (i, animate) => {
+      idx = (i + photos.length) % photos.length;
+      img.style.opacity = '0';
+      setTimeout(() => {
+        img.src = photos[idx];
+        img.alt = `${title} — walkaround photo ` + (idx + 1) + ' of ' + photos.length;
+        img.classList.remove('wa-kb-a', 'wa-kb-b');
+        if (animate && !reduceMotion) {
+          void img.offsetWidth;
+          img.classList.add(idx % 2 ? 'wa-kb-b' : 'wa-kb-a');
+        }
+        img.style.opacity = '1';
+      }, animate ? 160 : 0);
+      cap.textContent = caption(idx);
+      bar.style.width = ((idx + 1) / photos.length * 100) + '%';
+      const next = new Image();
+      next.src = photos[(idx + 1) % photos.length];
+    };
+    const start = () => {
+      if (timer) return;
+      timer = setInterval(() => { show(idx + 1, true); }, 3500);
+      playBtn.textContent = 'Pause';
+      if (!started) {
+        started = true;
+        trackEvent('tour_start', v);
+      }
+    };
+    const stop = () => {
+      if (timer) { clearInterval(timer); timer = null; }
+      playBtn.textContent = 'Play';
+    };
+    playBtn.addEventListener('click', () => { timer ? stop() : start(); });
+    document.querySelector('#d-wa-next').addEventListener('click', () => { stop(); show(idx + 1, true); });
+    document.querySelector('#d-wa-prev').addEventListener('click', () => { stop(); show(idx - 1, true); });
+    stage.addEventListener('click', event => {
+      const rect = stage.getBoundingClientRect();
+      const x = (event.clientX - rect.left) / rect.width;
+      stop();
+      show(idx + (x < 0.5 ? -1 : 1), true);
+    });
+    stage.addEventListener('keydown', event => {
+      if (event.key === 'ArrowRight') { stop(); show(idx + 1, true); }
+      if (event.key === 'ArrowLeft') { stop(); show(idx - 1, true); }
+    });
+    document.addEventListener('visibilitychange', () => { if (document.hidden) stop(); });
+    show(0, false);
+    if (!reduceMotion && 'IntersectionObserver' in window) {
+      let seen = false;
+      const io = new IntersectionObserver(entries => {
+        if (!seen && entries[0].isIntersecting) { seen = true; start(); io.disconnect(); }
+      }, { threshold: 0.35 });
+      io.observe(stage);
+    }
+  }
 }
 
 function renderVehiclePage(key) {
@@ -1486,6 +1797,7 @@ function paintVehiclePage() {
   const feats = featureList(v);
   const similar = similarVehicles(v);
   const bucket = bucketOf(v);
+  const price = effPrice(v);
   wrap.innerHTML = `
   <div class="veh-wrap">
     <a class="back-link" href="#/inventory">&larr; Back to ${esc(bucketLabel(bucket))}</a>
@@ -1511,6 +1823,9 @@ function paintVehiclePage() {
         ${rows.length ? `<div class="spec-grid">${rows.map(([label, val]) => `<div class="spec"><b>${esc(label)}</b><span>${esc(val)}</span></div>`).join('')}</div>` : ''}
       </div>
     </section>
+    ${captureHTML()}
+    ${walkaroundHTML(photos, title)}
+    ${estimatorHTML(v, price, title, stockTag)}
     ${feats.length ? `
     <section class="features-block">
       <h2>Features &amp; equipment</h2>
@@ -1522,8 +1837,13 @@ function paintVehiclePage() {
     ${similar.length ? `
     <h2 class="section">Similar vehicles</h2>
     <section class="grid">${similar.map(vehicleCardHTML).join('')}</section>` : ''}
+  </div>
+  <div class="sticky-cta">
+    <a class="sticky-btn sticky-text" href="${smsHref}?body=${smsBody}">Text Jeremy</a>
+    <a class="sticky-btn sticky-avail" href="${smsHref}?body=${availBody}">Check Availability</a>
   </div>`;
 
+  wireVehicleExtras(v, photos, title);
   const main = document.querySelector('#veh-main');
   document.querySelectorAll('.thumb').forEach(btn => btn.addEventListener('click', () => {
     if (main) main.src = btn.dataset.src;
@@ -1539,20 +1859,48 @@ function paintVehiclePage() {
 }
 
 /* ----------------------------------------------------------------- trade */
+// Dealership holidays count as non-working days for the appraisal
+// promise, same as Sundays: New Year's Day (Jan 1), Independence
+// Day (Jul 4), Thanksgiving (4th Thursday of November), Christmas
+// Day (Dec 25). Dates are America/Chicago calendar dates. Saturdays
+// stay working days. Mirrors isCtHoliday() in the Worker.
+function isCtHoliday(year, month, day, weekday) {
+  if (month === 1 && day === 1) return true;   // New Year's Day
+  if (month === 7 && day === 4) return true;   // Independence Day
+  if (month === 12 && day === 25) return true; // Christmas Day
+  if (month === 11 && weekday === 'Thu' && day >= 22 && day <= 28) return true; // Thanksgiving
+  return false;
+}
+
 // Timing promise, from the copy pack: a real manager appraises every
-// trade — no appraisals on Sundays or after 6 PM (America/Chicago).
+// trade — no appraisals on Sundays, dealership holidays, or after
+// 6 PM (America/Chicago). Mirrors tradeTimingPromise() in the
+// Worker — same rules, same wording.
 function timingPromise(now = new Date()) {
   const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'America/Chicago', weekday: 'short', hour: 'numeric', hour12: false
+    timeZone: 'America/Chicago', weekday: 'short', hour: 'numeric', hour12: false,
+    year: 'numeric', month: 'numeric', day: 'numeric'
   }).formatToParts(now);
-  const weekday = parts.find(p => p.type === 'weekday').value; // Sun, Mon, ...
-  const hour = Number(parts.find(p => p.type === 'hour').value) % 24;
-  if (weekday === 'Sun') return 'first thing Monday morning';
-  if (hour >= 18) {
-    // After 6 PM. Saturday evening rolls to Monday — the desk is closed Sunday.
-    return weekday === 'Sat' ? 'first thing Monday morning' : 'first thing tomorrow morning';
+  const get = t => parts.find(p => p.type === t).value;
+  const weekday = get('weekday'); // Sun, Mon, ...
+  const hour = Number(get('hour')) % 24;
+  const year = Number(get('year')), month = Number(get('month')), day = Number(get('day'));
+  const workingToday = weekday !== 'Sun' && !isCtHoliday(year, month, day, weekday);
+  if (workingToday && hour < 18) return 'by the end of today';
+  // Roll forward one Chicago calendar day at a time to the next
+  // working day, keeping the established phrasing pattern.
+  const WD = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const FULL = { Mon: 'Monday', Tue: 'Tuesday', Wed: 'Wednesday', Thu: 'Thursday', Fri: 'Friday', Sat: 'Saturday' };
+  const cursor = new Date(Date.UTC(year, month - 1, day));
+  for (let i = 0; i < 10; i++) {
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+    const y = cursor.getUTCFullYear(), m = cursor.getUTCMonth() + 1, d = cursor.getUTCDate();
+    const wd = WD[cursor.getUTCDay()];
+    if (wd === 'Sun' || isCtHoliday(y, m, d, wd)) continue;
+    if (i === 0 && wd !== 'Mon') return 'first thing tomorrow morning';
+    return `first thing ${FULL[wd]} morning`;
   }
-  return 'by the end of today';
+  return 'first thing tomorrow morning';
 }
 
 // Fire-and-forget: ask the Worker to send the instant acknowledgment

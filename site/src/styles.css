@@ -432,3 +432,66 @@ footer.site-footer .social a:hover { text-decoration: underline; }
 .demo-chip strong { display: block; font-size: 14.5px; color: var(--ink); }
 .demo-chip span { font-size: 12px; color: var(--muted); }
 .demo-chip.active { border-color: var(--amber, #f5a300); background: #fff8e6; }
+
+/* --------------------------------------- Wave 2 vehicle-view parity
+   Estimator, virtual walkaround, sticky mobile bar and the
+   out-the-door capture — ported from the static vehicle pages
+   (scripts/gen-vehicle-pages.mjs carries the same rules inline).
+   Keep the two in sync. */
+.estimator { margin-top: 28px; border: 1px solid var(--line); border-radius: var(--radius, 12px); padding: 22px; background: var(--bg-soft); }
+.estimator h2 { margin: 0 0 6px; font-size: 22px; }
+.est-intro { margin: 0 0 16px; color: var(--muted); font-size: 14.5px; line-height: 1.5; }
+.est-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px; }
+.est-field { display: flex; flex-direction: column; gap: 6px; font-size: 13.5px; font-weight: 700; color: var(--ink-soft); }
+.est-field input, .est-field select { font: inherit; font-weight: 600; padding: 11px 12px; border: 1px solid var(--line); border-radius: 9px; background: #fff; color: var(--ink); width: 100%; }
+.est-rate { font-size: 19px; font-weight: 800; color: var(--ink); padding: 8px 0 2px; }
+.est-out { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 14px; }
+.est-out-label { font-size: 13px; font-weight: 700; letter-spacing: .4px; text-transform: uppercase; color: var(--muted); }
+.est-amount { font-size: 34px; font-weight: 800; line-height: 1.15; }
+.est-financed { color: var(--muted); font-size: 14px; margin-top: 2px; }
+.est-totals { color: var(--muted); font-size: 14px; margin-top: 4px; }
+.est-disclaimer { font-size: 14.5px; line-height: 1.55; margin: 16px 0 14px; }
+.est-source { font-size: 12px; color: var(--muted); line-height: 1.5; margin: 14px 0 0; }
+@media (max-width: 640px) { .est-grid { grid-template-columns: 1fr; } }
+
+.otd { margin-top: 28px; border: 1px solid var(--line); border-radius: var(--radius, 12px); padding: 22px; background: var(--bg-soft); }
+.otd h2 { margin: 0 0 12px; font-size: 22px; }
+.otd-form { display: flex; gap: 12px; align-items: end; flex-wrap: wrap; }
+.otd-label { display: flex; flex-direction: column; gap: 6px; font-size: 13.5px; font-weight: 700; color: var(--ink-soft); flex: 1; min-width: 220px; }
+.otd-phone { font: inherit; font-weight: 600; padding: 11px 12px; border: 1px solid var(--line); border-radius: 9px; background: #fff; color: var(--ink); width: 100%; }
+.otd-disclosure { margin: 12px 0 0; color: var(--muted); font-size: 14px; line-height: 1.5; }
+.otd-msg { margin: 10px 0 0; font-size: 14.5px; font-weight: 700; }
+
+.walkaround { margin-top: 28px; }
+.walkaround h2 { margin: 0 0 6px; font-size: 22px; }
+.wa-intro { margin: 0 0 14px; color: var(--muted); font-size: 14.5px; line-height: 1.5; }
+.wa-stage { position: relative; aspect-ratio: 4 / 3; overflow: hidden; border-radius: var(--radius, 14px); background: var(--bg-soft); cursor: pointer; }
+.wa-stage:focus-visible { outline: 3px solid var(--gold); outline-offset: 2px; }
+.wa-stage img { width: 100%; height: 100%; object-fit: cover; display: block; transition: opacity .16s ease; }
+.wa-stage img.wa-kb-a { animation: wa-kb-a 6s ease-out forwards; }
+.wa-stage img.wa-kb-b { animation: wa-kb-b 6s ease-out forwards; }
+@keyframes wa-kb-a { from { transform: scale(1) translate(0, 0); } to { transform: scale(1.12) translate(-1.5%, -1.5%); } }
+@keyframes wa-kb-b { from { transform: scale(1.12) translate(1.5%, 1%); } to { transform: scale(1) translate(0, 0); } }
+@media (prefers-reduced-motion: reduce) { .wa-stage img { animation: none !important; } }
+.wa-caption { position: absolute; left: 12px; bottom: 14px; background: rgba(20, 22, 26, .82); color: #fff; font-size: 13px; font-weight: 700; padding: 6px 12px; border-radius: 999px; pointer-events: none; }
+.wa-progress { position: absolute; left: 0; right: 0; bottom: 0; height: 4px; background: rgba(255, 255, 255, .25); }
+.wa-progress span { display: block; height: 100%; width: 0; background: var(--gold); transition: width .3s ease; }
+.wa-controls { display: flex; gap: 10px; margin-top: 12px; flex-wrap: wrap; }
+.wa-controls .btn-amber, .wa-controls .btn-ghost { flex: 1; text-align: center; }
+
+.sticky-cta { display: none; }
+@media (max-width: 860px) {
+  .sticky-cta { display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 60; gap: 10px; padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); background: rgba(20, 22, 26, .97); box-shadow: 0 -2px 14px rgba(0, 0, 0, .25); }
+  .sticky-btn { flex: 1; text-align: center; padding: 13px 8px; border-radius: 999px; font-weight: 700; font-size: 15px; text-decoration: none; }
+  .sticky-text { background: var(--gold); color: #fff; }
+  .sticky-avail { background: #fff; color: var(--ink); }
+  #veh-page { padding-bottom: 78px; }
+}
+
+/* Reviews proof strip (homepage, under Ask the Salesman) */
+.reviews-strip { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; max-width: 1180px; margin: 6px auto 0; padding: 16px 28px; }
+.strip-stars { position: relative; display: inline-block; font-size: 19px; letter-spacing: 2px; line-height: 1; }
+.strip-stars-bg { color: #d8d8de; }
+.strip-stars-fill { position: absolute; left: 0; top: 0; overflow: hidden; color: var(--amber); white-space: nowrap; }
+.reviews-strip-text { margin: 0; font-size: 15.5px; color: var(--ink-soft); }
+.reviews-strip-link { font-weight: 700; color: var(--gold); text-decoration: none; }
