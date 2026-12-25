@@ -250,13 +250,37 @@ function guarantee(vehicle) {
   return 'Ask me about available coverage options.';
 }
 
-const TRUCK_MODELS = ['f-150', 'f-250', 'f-350', 'f-450', 'super duty', 'ranger', 'maverick', 'silverado', 'sierra', 'colorado', 'canyon', 'tacoma', 'tundra', 'frontier', 'titan', 'gladiator', 'ram 1500', 'ram 2500', 'ram 3500', 'ridgeline'];
+const TRUCK_MODELS = ['f-150', 'f-250', 'f-350', 'f-450', 'f-250sd', 'f-350sd', 'f-450sd', 'f-550sd', 'super duty', 'ranger', 'maverick', 'silverado', 'sierra', 'colorado', 'canyon', 'tacoma', 'tundra', 'frontier', 'titan', 'gladiator', 'ram 1500', 'ram 2500', 'ram 3500', 'ridgeline'];
 const SUV_MODELS = ['bronco', 'explorer', 'expedition', 'escape', 'edge', 'ecosport', 'mach-e', 'wrangler', 'grand cherokee', 'cherokee', 'compass', 'renegade', 'wagoneer', 'durango', 'equinox', 'traverse', 'tahoe', 'suburban', 'trailblazer', 'blazer', 'acadia', 'terrain', 'yukon', 'envision', 'encore', 'enclave', 'aviator', 'nautilus', 'corsair', 'navigator', 'xt4', 'xt5', 'xt6', 'escalade', 'pilot', 'passport', 'cr-v', 'hr-v', 'rav4', 'highlander', '4runner', 'sequoia', 'pathfinder', 'armada', 'rogue', 'murano', 'kicks', 'santa fe', 'tucson', 'palisade', 'kona', 'sorento', 'telluride', 'sportage', 'seltos', 'outback', 'forester', 'ascent', 'crosstrek', 'atlas', 'tiguan', 'taos', 'cx-5', 'cx-50', 'cx-90'];
 
+/* Body class ('truck' | 'suv' | 'car' | null): the body_style
+   column is authoritative (populated on every row — "Truck Crew
+   Cab", "SUV", "Sedan", "Pickup"...). The model-name classifier is
+   only a fallback for a row with no body_style, and it matches
+   whole tokens: the old substring match classified every
+   "Titanium" trim as a Nissan Titan truck ('titan' inside
+   'titanium'), which put a Fusion sedan in the Trucks filter
+   (live tap-test, 2026-12-24). Mirrors bodyStyle() in
+   site/src/main.js — keep the two in sync. */
+function bodyClassFromColumn(vehicle) {
+  const b = (vehicle.body_style || '').trim().toLowerCase();
+  if (!b) return null;
+  if (b.includes('truck') || b === 'pickup') return 'truck';
+  if (b === 'suv' || b === 'sport utility' || b === 'cuv' || b === 'crossovers' || b === 'mpv') return 'suv';
+  return 'car';
+}
+
+function modelTokenHit(hay, token) {
+  const esc = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp('(^|[^a-z0-9])' + esc + '(?![a-z])').test(hay);
+}
+
 function bodyStyle(vehicle) {
+  const fromColumn = bodyClassFromColumn(vehicle);
+  if (fromColumn) return fromColumn;
   const hay = `${(vehicle.model || '').toLowerCase()} ${(vehicle.title || '').toLowerCase()}`;
-  if (TRUCK_MODELS.some(m => hay.includes(m))) return 'truck';
-  if (SUV_MODELS.some(m => hay.includes(m))) return 'suv';
+  if (TRUCK_MODELS.some(m => modelTokenHit(hay, m))) return 'truck';
+  if (SUV_MODELS.some(m => modelTokenHit(hay, m))) return 'suv';
   if (vehicle.model) return 'car';
   return null;
 }
@@ -1282,6 +1306,11 @@ ${JSON.stringify(jsonld, null, 2)}
       .sf-match { max-width: 1080px; margin: 12px auto 0; padding: 0 20px; font-size: 14.5px; font-weight: 700; color: var(--ink-soft); }
       .sf-more { display: block; margin: 22px auto 6px; font: inherit; font-size: 15px; font-weight: 700; color: var(--ink); background: #fff; border: 1px solid var(--line); border-radius: 999px; padding: 12px 26px; cursor: pointer; }
       .sf-more:hover { border-color: var(--gold); color: var(--gold-dark); }
+      /* The display:block above would otherwise override the hidden
+         attribute (author CSS beats the UA's [hidden] rule), leaving
+         the button visible with a stale count after filtering —
+         found in live tap-testing 2026-12-24. */
+      .sf-more[hidden] { display: none; }
     </style>
   </head>
   <body>

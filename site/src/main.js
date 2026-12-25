@@ -207,15 +207,42 @@ function milesFmt(value) {
 }
 
 /* ------------------------------------------------------------ body style */
-// The live vehicles table has no body_style column, so derive a coarse
-// body style from the model name. Returns 'truck' | 'suv' | 'car' | null.
-const TRUCK_MODELS = ['f-150', 'f-250', 'f-350', 'f-450', 'super duty', 'ranger', 'maverick', 'silverado', 'sierra', 'colorado', 'canyon', 'tacoma', 'tundra', 'frontier', 'titan', 'gladiator', 'ram 1500', 'ram 2500', 'ram 3500', 'ridgeline'];
+// Body class ('truck' | 'suv' | 'car' | null) for the filter pills
+// and body labels. The vehicles table's body_style column is the
+// authoritative source — it is populated on every row and carries
+// the feed's own classification ("Truck Crew Cab", "SUV", "Sedan",
+// "Pickup"...). The model-name classifier further down is only a
+// fallback for a row with no body_style, and it matches whole
+// tokens: the old substring match classified every "Titanium" trim
+// as a Nissan Titan truck ('titan' inside 'titanium'), which put a
+// Fusion sedan in the Trucks filter (live tap-test, 2026-12-24).
+// Mirrors bodyStyle() in scripts/gen-vehicle-pages.mjs — keep the
+// two in sync.
+const TRUCK_MODELS = ['f-150', 'f-250', 'f-350', 'f-450', 'f-250sd', 'f-350sd', 'f-450sd', 'f-550sd', 'super duty', 'ranger', 'maverick', 'silverado', 'sierra', 'colorado', 'canyon', 'tacoma', 'tundra', 'frontier', 'titan', 'gladiator', 'ram 1500', 'ram 2500', 'ram 3500', 'ridgeline'];
 const SUV_MODELS = ['bronco', 'explorer', 'expedition', 'escape', 'edge', 'ecosport', 'mach-e', 'wrangler', 'grand cherokee', 'cherokee', 'compass', 'renegade', 'wagoneer', 'durango', 'equinox', 'traverse', 'tahoe', 'suburban', 'trailblazer', 'blazer', 'acadia', 'terrain', 'yukon', 'envision', 'encore', 'enclave', 'aviator', 'nautilus', 'corsair', 'navigator', 'xt4', 'xt5', 'xt6', 'escalade', 'pilot', 'passport', 'cr-v', 'hr-v', 'rav4', 'highlander', '4runner', 'sequoia', 'pathfinder', 'armada', 'rogue', 'murano', 'kicks', 'santa fe', 'tucson', 'palisade', 'kona', 'sorento', 'telluride', 'sportage', 'seltos', 'outback', 'forester', 'ascent', 'crosstrek', 'atlas', 'tiguan', 'taos', 'cx-5', 'cx-50', 'cx-90'];
 
+function bodyClassFromColumn(vehicle) {
+  const b = (vehicle.body_style || '').trim().toLowerCase();
+  if (!b) return null;
+  if (b.includes('truck') || b === 'pickup') return 'truck';
+  if (b === 'suv' || b === 'sport utility' || b === 'cuv' || b === 'crossovers' || b === 'mpv') return 'suv';
+  return 'car';
+}
+
+// Whole-token match: the token must not be glued to a following
+// letter, so 'titan' matches the Nissan Titan but never "Titanium",
+// and 'edge' never matches inside another word.
+function modelTokenHit(hay, token) {
+  const esc = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp('(^|[^a-z0-9])' + esc + '(?![a-z])').test(hay);
+}
+
 function bodyStyle(vehicle) {
+  const fromColumn = bodyClassFromColumn(vehicle);
+  if (fromColumn) return fromColumn;
   const hay = `${(vehicle.model || '').toLowerCase()} ${(vehicle.title || '').toLowerCase()}`;
-  if (TRUCK_MODELS.some(m => hay.includes(m))) return 'truck';
-  if (SUV_MODELS.some(m => hay.includes(m))) return 'suv';
+  if (TRUCK_MODELS.some(m => modelTokenHit(hay, m))) return 'truck';
+  if (SUV_MODELS.some(m => modelTokenHit(hay, m))) return 'suv';
   if (vehicle.model) return 'car';
   return null;
 }
@@ -228,8 +255,8 @@ function bodyStyle(vehicle) {
 function photoBodyStyle(text) {
   const t = String(text || '').toLowerCase();
   if (!t.trim()) return null;
-  if (TRUCK_MODELS.some(m => t.includes(m))) return 'truck';
-  if (SUV_MODELS.some(m => t.includes(m))) return 'suv';
+  if (TRUCK_MODELS.some(m => modelTokenHit(t, m))) return 'truck';
+  if (SUV_MODELS.some(m => modelTokenHit(t, m))) return 'suv';
   // bodyStyle() calls any other named model a car; on free text, only
   // trust that when the text actually looks like a vehicle (a year and
   // at least two words) — otherwise ask instead of guessing.
