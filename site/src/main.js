@@ -536,7 +536,7 @@ function onVehiclesLoaded() {
   const hc = document.querySelector('#hero-count');
   if (hc) hc.textContent = `${n} vehicles`;
   const bb = document.querySelector('#browse-btn');
-  if (bb) bb.textContent = `Browse the ${n}`;
+  if (bb) bb.textContent = 'Browse Vehicles';
   if (document.querySelector('[data-featured]')) renderFeaturedRows();
   updateBucketCounts();
   if (document.querySelector('#inv-grid')) {
@@ -982,7 +982,7 @@ function renderHome() {
       <div class="cta-row">
         <a class="text" href="${smsHref}">Text me: ${PHONE}</a>
         <a class="browse" href="https://m.me/jeremy.phillips.750" target="_blank" rel="noopener" data-track-event="messenger_click">Message me on Facebook</a>
-        <a class="browse" href="#/inventory" id="browse-btn">Browse inventory</a>
+        <a class="browse" href="#/inventory" id="browse-btn">Browse Vehicles</a>
       </div>
       <div class="sig">Jeremy Phillips &bull; Springdale Ford &bull; Northwest Arkansas</div>
     </div>
