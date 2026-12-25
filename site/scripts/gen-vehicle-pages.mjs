@@ -208,7 +208,7 @@ function cleanFeature(s) {
    converts when >= 80% of its letters are uppercase; tokens with
    digits (4X4, 6'4') or slashes (C/C) pass through untouched, and
    known acronyms keep their caps. */
-const TITLE_ACRONYMS = new Set(['AWD', 'FWD', 'RWD', 'GMC', 'XL', 'XLT', 'STX', 'GT', 'LT', 'RS', 'SS', 'RT', 'SRT', 'FX4', 'HEV', 'PHEV', 'EV']);
+const TITLE_ACRONYMS = new Set(['AWD', 'FWD', 'RWD', 'GMC', 'BMW', 'XL', 'XLT', 'STX', 'GT', 'LT', 'RS', 'SS', 'RT', 'SRT', 'FX4', 'HEV', 'PHEV', 'EV', 'SLT', 'SLE', 'RTL', 'XLE', 'XSE', 'SE', 'LE', 'EX', 'LX']);
 function capsFix(str) {
   if (str == null) return str;
   const s = String(str);

@@ -296,7 +296,7 @@ function cleanFeature(s) {
 /* ALL-CAPS feed strings render in title case (conservative:
    >= 80% uppercase letters, digit/slash tokens untouched,
    acronyms preserved). Mirrors capsFix() in the generator. */
-const TITLE_ACRONYMS = new Set(['AWD', 'FWD', 'RWD', 'GMC', 'XL', 'XLT', 'STX', 'GT', 'LT', 'RS', 'SS', 'RT', 'SRT', 'FX4', 'HEV', 'PHEV', 'EV']);
+const TITLE_ACRONYMS = new Set(['AWD', 'FWD', 'RWD', 'GMC', 'BMW', 'XL', 'XLT', 'STX', 'GT', 'LT', 'RS', 'SS', 'RT', 'SRT', 'FX4', 'HEV', 'PHEV', 'EV', 'SLT', 'SLE', 'RTL', 'XLE', 'XSE', 'SE', 'LE', 'EX', 'LX']);
 function capsFix(str) {
   if (str == null) return str;
   const s = String(str);
