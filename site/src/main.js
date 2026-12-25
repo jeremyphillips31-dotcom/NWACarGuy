@@ -438,7 +438,7 @@ function footerHTML() {
     <div>Jeremy Phillips &bull; Springdale, Arkansas &bull; Call / Text ${PHONE}</div>
     <div class="social"><a href="https://facebook.com/jeremy.phillips.750" target="_blank" rel="noopener">Facebook &mdash; Jeremy Phillips</a> &middot; <a href="https://www.facebook.com/TheNWACarGuy" target="_blank" rel="noopener">Facebook &mdash; NWA Car Guy</a> &middot; <a href="https://www.instagram.com/nwacarguy/" target="_blank" rel="noopener">Instagram &mdash; @nwacarguy</a> &middot; <a href="https://www.youtube.com/@NwaCarGuy" target="_blank" rel="noopener">YouTube &mdash; NwaCarGuy</a></div>
     <div class="legal"><a href="/blog/">Blog</a> &middot; <a href="/happy-customers/">Happy Customers</a> &middot; <a href="https://nwacarguy.com/privacy">Privacy Policy</a> &middot; <a href="https://nwacarguy.com/terms">Terms &amp; Conditions</a></div>
-    <p class="fine">Pricing, availability, equipment, and mileage should be verified before purchase. Inventory is shared across Lewis Automotive Group stores. This site is operated by Jeremy Phillips as an inventory and lead tool.</p>
+    <p class="fine">Pricing, availability, equipment, and mileage should be verified before purchase. Inventory is shared across Lewis Automotive Group stores. This website is independently operated by Jeremy Phillips to help shoppers explore available inventory and make informed vehicle-buying decisions.</p>
   </footer>`;
 }
 
@@ -666,17 +666,69 @@ function pickCapped(sorted, n, cap) {
   return out;
 }
 
+/* Featured picking, price-spread pass (2026-12-25, outside audit
+   round 4): the new rows used to sort price-DESC, so the homepage
+   led with four $103k–$110k Fords (CDJR $89k–$109k) and read as
+   expensive-specialty-only to the sub-$30k buyer the site writes
+   for. Now each row's four picks come one from each price quartile
+   of its gated pool, so a row spans what the bucket actually
+   costs. Quality gates: priced vehicles with at least one usable
+   photo first; the pool relaxes in steps (drop the photo gate,
+   then drop the priced gate) only when a step can't fill a row.
+   The used row keeps its $8,000–$40,000 sanity band (now on
+   effPrice, so a feed-residue "price" can't sneak a unit in) and
+   prefers low miles inside each quartile; new rows prefer the
+   most-photographed unit inside each quartile. The per-model cap
+   of 2 still applies across the row. */
 function featuredPicks(bucketId) {
-  const pool = inv.vehicles.filter(v => bucketOf(v) === bucketId);
-  let sorted;
+  let pool = inv.vehicles.filter(v => bucketOf(v) === bucketId);
   if (bucketId === 'used') {
-    sorted = pool
-      .filter(v => { const p = Number(v.price || 0); return p >= 8000 && p <= 40000; })
-      .sort((a, b) => (a.mileage == null ? Infinity : Number(a.mileage)) - (b.mileage == null ? Infinity : Number(b.mileage)));
-  } else {
-    sorted = [...pool].sort((a, b) => Number(b.price || 0) - Number(a.price || 0));
+    pool = pool.filter(v => { const p = effPrice(v); return p != null && p >= 8000 && p <= 40000; });
   }
-  return pickCapped(sorted, 4, 2);
+  const priced = pool.filter(v => effPrice(v) != null);
+  const withPhoto = priced.filter(v => vehiclePhotos(v).length > 0);
+  for (const tier of [withPhoto, priced, pool]) {
+    if (tier.length >= 4) return quartilePicks(tier, bucketId);
+  }
+  return quartilePicks(pool, bucketId);
+}
+
+// One pick per price quartile of the pool (sorted by effPrice
+// ascending; unpriced units, possible only in the last-resort tier,
+// sort last). Inside a quartile, bandRank decides: used prefers
+// low miles, new prefers the most usable photos. Top-up passes
+// keep the row at 4 whenever the pool has 4+ vehicles.
+function quartilePicks(pool, bucketId) {
+  const sorted = [...pool].sort((a, b) => (effPrice(a) ?? Infinity) - (effPrice(b) ?? Infinity));
+  const n = sorted.length;
+  const counts = {};
+  const capOf = v => counts[(v.model || '').trim()] || 0;
+  const take = v => { counts[(v.model || '').trim()] = capOf(v) + 1; };
+  const picks = [];
+  for (let q = 0; q < 4 && picks.length < 4; q++) {
+    const band = sorted.slice(Math.floor((q * n) / 4), Math.floor(((q + 1) * n) / 4));
+    if (!band.length) continue;
+    const ranked = [...band].sort((a, b) => bandRank(a, bucketId) - bandRank(b, bucketId));
+    const pick = ranked.find(v => capOf(v) < 2) || ranked[0];
+    take(pick);
+    picks.push(pick);
+  }
+  for (const v of sorted) {
+    if (picks.length >= 4) break;
+    if (picks.includes(v) || capOf(v) >= 2) continue;
+    take(v);
+    picks.push(v);
+  }
+  for (const v of sorted) {
+    if (picks.length >= 4) break;
+    if (!picks.includes(v)) picks.push(v);
+  }
+  return picks;
+}
+
+function bandRank(v, bucketId) {
+  if (bucketId === 'used') return v.mileage == null ? Infinity : Number(v.mileage);
+  return -vehiclePhotos(v).length;
 }
 
 function renderFeaturedRows() {
@@ -1461,6 +1513,32 @@ function similarVehicles(v) {
     .slice(0, 4);
 }
 
+/* Honest-label test (2026-12-25, outside audit round 4): the
+   section is only called "Similar vehicles" when at least one of
+   the recommendations is a genuine comparable — same body class,
+   price within ±40% of the subject, and mileage within 75,000
+   miles of the subject. When the ranking could only find
+   price-neighbours (a $6,844 Freestyle next to a 236k-mile
+   Charger), the honest title is "Other vehicles in your price
+   range". Missing price, mileage, or body data can never prove a
+   comparable, so it fails the test. Mirrors similarHeading() in
+   scripts/gen-vehicle-pages.mjs — keep in sync. */
+function similarHeading(v, list) {
+  const vp = effPrice(v);
+  const vBody = bodyStyle(v);
+  const vMiles = v.mileage == null ? null : Number(v.mileage);
+  const genuine = list.some(x => {
+    if (vBody == null || bodyStyle(x) !== vBody) return false;
+    const p = effPrice(x);
+    if (vp == null || p == null) return false;
+    if (Math.abs(p - vp) > 0.4 * vp) return false;
+    const xm = x.mileage == null ? null : Number(x.mileage);
+    if (vMiles == null || xm == null || !Number.isFinite(xm)) return false;
+    return Math.abs(xm - vMiles) <= 75000;
+  });
+  return genuine ? 'Similar vehicles' : 'Other vehicles in your price range';
+}
+
 function findVehicle(key) {
   const k = (key || '').trim().toLowerCase();
   if (!k) return null;
@@ -1835,7 +1913,7 @@ function paintVehiclePage() {
       ${feats.length > 24 ? '<button class="link-btn" id="feat-toggle" type="button">Show all features</button>' : ''}
     </section>` : ''}
     ${similar.length ? `
-    <h2 class="section">Similar vehicles</h2>
+    <h2 class="section">${similarHeading(v, similar)}</h2>
     <section class="grid">${similar.map(vehicleCardHTML).join('')}</section>` : ''}
   </div>
   <div class="sticky-cta">

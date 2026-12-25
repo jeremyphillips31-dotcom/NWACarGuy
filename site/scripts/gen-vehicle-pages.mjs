@@ -429,6 +429,32 @@ function similarVehicles(v, all) {
     .slice(0, 4);
 }
 
+/* Honest-label test (2026-12-25, outside audit round 4): the
+   section is only called "Similar vehicles" when at least one of
+   the recommendations is a genuine comparable — same body class,
+   price within ±40% of the subject, and mileage within 75,000
+   miles of the subject. When the ranking could only find
+   price-neighbours (a $6,844 Freestyle next to a 236k-mile
+   Charger), the honest title is "Other vehicles in your price
+   range". Missing price, mileage, or body data can never prove a
+   comparable, so it fails the test. Mirrors similarHeading() in
+   site/src/main.js — keep in sync. */
+function similarHeading(v, list) {
+  const vp = effPrice(v);
+  const vBody = bodyStyle(v);
+  const vMiles = v.mileage == null ? null : Number(v.mileage);
+  const genuine = list.some(x => {
+    if (vBody == null || bodyStyle(x) !== vBody) return false;
+    const p = effPrice(x);
+    if (vp == null || p == null) return false;
+    if (Math.abs(p - vp) > 0.4 * vp) return false;
+    const xm = x.mileage == null ? null : Number(x.mileage);
+    if (vMiles == null || xm == null || !Number.isFinite(xm)) return false;
+    return Math.abs(xm - vMiles) <= 75000;
+  });
+  return genuine ? 'Similar vehicles' : 'Other vehicles in your price range';
+}
+
 /* Title dedupe (2026-12-24): the feed sometimes repeats a word
    back-to-back in the composed title — model "Ranger" + trim
    "Ranger 4X4 C/C" rendered "2027 Ford Ranger Ranger 4X4 C/C", and
@@ -568,7 +594,7 @@ function footerHTML() {
     <div>Jeremy Phillips &bull; Springdale, Arkansas &bull; Call / Text ${PHONE}</div>
     <div class="social"><a href="https://facebook.com/jeremy.phillips.750" target="_blank" rel="noopener">Facebook &mdash; Jeremy Phillips</a> &middot; <a href="https://www.facebook.com/TheNWACarGuy" target="_blank" rel="noopener">Facebook &mdash; NWA Car Guy</a> &middot; <a href="https://www.instagram.com/nwacarguy/" target="_blank" rel="noopener">Instagram &mdash; @nwacarguy</a> &middot; <a href="https://www.youtube.com/@NwaCarGuy" target="_blank" rel="noopener">YouTube &mdash; NwaCarGuy</a></div>
     <div class="legal"><a href="/blog/">Blog</a> &middot; <a href="/happy-customers/">Happy Customers</a> &middot; <a href="https://nwacarguy.com/privacy">Privacy Policy</a> &middot; <a href="https://nwacarguy.com/terms">Terms &amp; Conditions</a></div>
-    <p class="fine">Pricing, availability, equipment, and mileage should be verified before purchase. Inventory is shared across Lewis Automotive Group stores. This site is operated by Jeremy Phillips as an inventory and lead tool.</p>
+    <p class="fine">Pricing, availability, equipment, and mileage should be verified before purchase. Inventory is shared across Lewis Automotive Group stores. This website is independently operated by Jeremy Phillips to help shoppers explore available inventory and make informed vehicle-buying decisions.</p>
   </footer>`;
 }
 
@@ -1159,7 +1185,7 @@ ${JSON.stringify(jsonld, null, 2)}
       </ul>
     </section>` : ''}
     ${similar.length ? `
-    <h2 class="section">Similar vehicles</h2>
+    <h2 class="section">${similarHeading(v, similar)}</h2>
     <section class="grid">${similarCards}</section>` : ''}
   </div>
   ${footerHTML()}
