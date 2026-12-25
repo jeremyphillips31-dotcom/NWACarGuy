@@ -291,6 +291,18 @@ function bodyStyle(vehicle) {
   return null;
 }
 
+/* Super Duty determination — mirrors isSuperDuty() in
+   site/src/main.js exactly (model + trim only; F-250/350/450/550
+   in either feed spelling, or the words "super duty"). Used to
+   seed the section pages' search text with the alias: titles say
+   "F-350SD", so without these tokens a shopper typing "Super
+   Duty" into a section page's search got 0 matches while the
+   app search found the trucks (2026-12-25 micro-fix). */
+function isSuperDuty(v) {
+  const hay = `${(v.model || '').toLowerCase()} ${(v.trim || '').toLowerCase()}`;
+  return hay.includes('super duty') || /f-(250|350|450|550)/.test(hay);
+}
+
 function derivedBodyLabel(v) {
   const b = bodyStyle(v);
   return b === 'truck' ? 'Truck' : b === 'suv' ? 'SUV' : b === 'car' ? 'Car' : null;
@@ -1334,7 +1346,7 @@ function sectionCard(v) {
      cards in place. Every card stays in the HTML regardless — SEO
      and no-JS visitors see the full list. */
   return `
-    <article class="card" data-price="${price == null ? '' : price}" data-miles="${v.mileage == null ? '' : Number(v.mileage)}" data-year="${v.year == null ? '' : Number(v.year)}" data-body="${bodyStyle(v) || ''}" data-make="${esc((v.make || '').toLowerCase())}" data-text="${esc(`${title} ${v.stock_number || ''}`.toLowerCase())}">
+    <article class="card" data-price="${price == null ? '' : price}" data-miles="${v.mileage == null ? '' : Number(v.mileage)}" data-year="${v.year == null ? '' : Number(v.year)}" data-body="${bodyStyle(v) || ''}" data-make="${esc((v.make || '').toLowerCase())}" data-text="${esc(`${title} ${v.stock_number || ''}${isSuperDuty(v) ? ' super duty superduty' : ''}`.toLowerCase())}">
       <a class="card-photo" href="${href}">${photos.length ? `<img src="${esc(photos[0])}" alt="${esc(title)}" loading="lazy" />` : photoFallbackHTML('card-fallback')}</a>
       <div class="body">
         <h3><a class="card-title" href="${href}">${esc(title)}</a></h3>

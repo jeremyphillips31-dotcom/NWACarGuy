@@ -555,7 +555,7 @@ const inv = {
   filtered: [],
   loaded: false,
   loading: null,
-  bucket: 'newford',
+  bucket: 'all',
   // Snapshot of the last inventory state (bucket + filters), saved
   // on every applyFilters so leaving for a vehicle page and coming
   // back restores the shopper's place instead of resetting it.
@@ -1249,17 +1249,22 @@ function renderInventoryPage(params) {
      With NO params (the plain #/inventory links, e.g. coming back
      from a vehicle page), restore the shopper's saved state
      instead of resetting their shopping session. First visit ever:
-     defaults. */
+     defaults. Default bucket is 'all' (2026-12-25 micro-fix): the
+     page heading says "All inventory", so an unspecified bucket —
+     plain #/inventory, the /inventory/ redirect, the top-nav link,
+     a ?q= search — must show the whole fleet, not New Ford. An
+     explicit ?bucket= still wins, and the H1 names the active
+     bucket so heading and content always agree. */
   const hasParams = [...params.keys()].length > 0;
   if (hasParams) {
     const bucketParam = params.get('bucket');
-    inv.bucket = (bucketParam === 'all' || BUCKETS.some(b => b.id === bucketParam)) ? bucketParam : 'newford';
+    inv.bucket = (bucketParam === 'all' || BUCKETS.some(b => b.id === bucketParam)) ? bucketParam : 'all';
     inv.filters = filtersFromParams(params);
   } else if (inv.savedState) {
     inv.bucket = inv.savedState.bucket;
     inv.filters = { ...defaultFilters(), ...inv.savedState.filters };
   } else {
-    inv.bucket = 'newford';
+    inv.bucket = 'all';
     inv.filters = defaultFilters();
   }
 
@@ -1267,7 +1272,7 @@ function renderInventoryPage(params) {
   app.innerHTML = `
   ${headerHTML()}
   <section class="inv-head">
-    <h1>All inventory</h1>
+    <h1>${inv.bucket === 'all' ? 'All inventory' : esc(bucketLabel(inv.bucket))}</h1>
     <p>Every vehicle on the ground across Lewis Automotive Group — pick a group, then search and filter inside it.</p>
   </section>
 
