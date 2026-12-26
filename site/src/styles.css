@@ -183,11 +183,14 @@ h2.section { max-width: 1080px; margin: 42px auto 0; padding: 0 20px; font-size:
   cursor: pointer; color: var(--ink-soft);
 }
 .bucket-btn .bucket-count { display: block; font-family: Arial, sans-serif; font-weight: 700; font-size: 13px; color: var(--muted); margin-top: 2px; letter-spacing: 0; }
+.bucket-btn .bucket-label-short { display: none; }
 .bucket-btn:hover { border-color: var(--amber); }
 .bucket-btn.active { border-color: var(--amber); background: #fff8e8; color: var(--ink); }
 .more-filters.inv-filters { grid-template-columns: repeat(4, 1fr); }
 @media (max-width: 760px) {
-  .bucket-switch { grid-template-columns: 1fr; }
+  .bucket-switch { grid-template-columns: 1fr 1fr; }
+  .bucket-btn .bucket-label-long { display: none; }
+  .bucket-btn .bucket-label-short { display: inline; }
   .more-filters.inv-filters { grid-template-columns: 1fr 1fr; }
 }
 

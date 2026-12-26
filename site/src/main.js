@@ -490,7 +490,7 @@ function renderReviews() {
    #/inventory behind the same bucket split. */
 const BUCKETS = [
   { id: 'newford', label: 'New Ford', short: 'new Ford', seeAll: 'See all new Ford' },
-  { id: 'newcdjr', label: 'New Chrysler Dodge Jeep Ram', short: 'new Chrysler Dodge Jeep Ram', seeAll: 'See all new Chrysler Dodge Jeep Ram' },
+  { id: 'newcdjr', label: 'New Chrysler Dodge Jeep Ram', short: 'new Chrysler Dodge Jeep Ram', seeAll: 'See all new Chrysler Dodge Jeep Ram', btnShort: 'New CDJR' },
   { id: 'used', label: 'Used vehicles', short: 'used', seeAll: 'See all used vehicles' }
 ];
 const CDJR_MAKES = ['chrysler', 'dodge', 'jeep', 'ram'];
@@ -1279,7 +1279,7 @@ function renderInventoryPage(params) {
   <div class="bucket-switch" role="group" aria-label="Inventory groups">
       <button class="bucket-btn${inv.bucket === 'all' ? ' active' : ''}" data-bucket="all" type="button">All vehicles<span class="bucket-count" data-bucket-count="all">${inv.loaded ? `${inv.vehicles.length} vehicles` : 'Loading...'}</span></button>
     ${BUCKETS.map(b => `
-      <button class="bucket-btn${inv.bucket === b.id ? ' active' : ''}" data-bucket="${b.id}" type="button">${b.label}<span class="bucket-count" data-bucket-count="${b.id}">${inv.loaded ? `${inv.vehicles.filter(v => bucketOf(v) === b.id).length} vehicles` : 'Loading...'}</span></button>`).join('')}
+      <button class="bucket-btn${inv.bucket === b.id ? ' active' : ''}" data-bucket="${b.id}" type="button">${b.btnShort && b.btnShort !== b.label ? `<span class="bucket-label-long">${b.label}</span><span class="bucket-label-short">${b.btnShort}</span>` : b.label}<span class="bucket-count" data-bucket-count="${b.id}">${inv.loaded ? `${inv.vehicles.filter(v => bucketOf(v) === b.id).length} vehicles` : 'Loading...'}</span></button>`).join('')}
   </div>
 
   <div class="search-zone">
