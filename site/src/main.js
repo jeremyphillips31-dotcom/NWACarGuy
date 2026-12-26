@@ -2584,13 +2584,14 @@ const TRADE_CONTEXT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 function readTradeContext() {
   try {
-    const raw = sessionStorage.getItem(TRADE_CONTEXT_KEY) || localStorage.getItem(TRADE_CONTEXT_KEY);
+    const raw = sessionStorage.getItem(TRADE_CONTEXT_KEY);
     if (!raw) return null;
     const ctx = JSON.parse(raw);
-    // A saved trade is only carried forward for a week. After that the
-    // visitor is most likely starting a different trade, and greeting
-    // them with last month's vehicle is worse than asking once. A
-    // context with no savedAt predates the timestamp and is expired too.
+    // The context lives in sessionStorage only, so it dies with the
+    // tab. The age check is a backstop for a tab left open for days:
+    // past a week, the visitor is most likely starting a different
+    // trade, and greeting them with the old vehicle is worse than
+    // asking once. A context with no savedAt is expired too.
     if (!ctx || !ctx.savedAt || Date.now() - ctx.savedAt > TRADE_CONTEXT_MAX_AGE_MS) {
       clearTradeContext();
       return null;
@@ -2600,20 +2601,26 @@ function readTradeContext() {
 }
 
 // Written by the trade form AND by the photo flow's prep screen, to
-// BOTH storages: sessionStorage covers the same-tab handoff, and
-// localStorage means the customer enters their info exactly once —
-// not again in a new tab, not again on a return visit to finish the
-// photos, not a third time anywhere.
+// sessionStorage ONLY: it carries the customer's info from the form
+// to the photo flow within the same sitting, so they enter it exactly
+// once per visit. It is deliberately NOT kept in localStorage — the
+// site does not remember a visitor's trade between visits. When the
+// tab closes, the context is gone.
 function writeTradeContext(ctx) {
   const raw = JSON.stringify({ ...ctx, savedAt: Date.now() });
   try { sessionStorage.setItem(TRADE_CONTEXT_KEY, raw); } catch { /* private mode */ }
-  try { localStorage.setItem(TRADE_CONTEXT_KEY, raw); } catch { /* private mode */ }
 }
 
 function clearTradeContext() {
   try { sessionStorage.removeItem(TRADE_CONTEXT_KEY); } catch { /* private mode */ }
   try { localStorage.removeItem(TRADE_CONTEXT_KEY); } catch { /* private mode */ }
 }
+
+// Older versions of this code mirrored the trade context into
+// localStorage, where it could linger for up to a week after the
+// visit. Delete any such leftover on sight, so a returning visitor's
+// previously saved trade is wiped rather than left to expire.
+try { localStorage.removeItem(TRADE_CONTEXT_KEY); } catch { /* private mode */ }
 
 function freshPhotoState() {
   const ctx = readTradeContext();
